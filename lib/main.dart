@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'ofm_update_service.dart';
 
@@ -53,10 +54,12 @@ class _HomePageState extends State<HomePage> {
   String _selectedCountryCode = 'ALL';
   String? _selectedMapPath;
   LatLng? _currentGpsPosition;
+  LocationData? _currentGpsData;
   double? _currentGpsHeading;
   double _currentZoom = _defaultZoom;
   bool _gpsTracking = false;
   bool _fetchingGps = false;
+  bool _keepScreenOn = false;
   bool _showAirspace = true;
   bool _showNavaids = true;
   bool _showAirports = true;
@@ -67,7 +70,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _loadAutomaticUpdatePreference();
+    _loadPreferences();
   }
 
   @override
@@ -146,6 +149,7 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     setState(() {
       _currentGpsPosition = position;
+      _currentGpsData = location;
       _currentGpsHeading = location.heading;
       _gpsTracking = true;
     });
@@ -163,12 +167,17 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> _loadAutomaticUpdatePreference() async {
+  Future<void> _loadPreferences() async {
     final prefs = await SharedPreferences.getInstance();
-    final enabled = prefs.getBool('automatic_ofm_updates') ?? false;
+    final automaticUpdates = prefs.getBool('automatic_ofm_updates') ?? false;
+    final keepScreenOn = prefs.getBool('keep_screen_on') ?? false;
+    await WakelockPlus.toggle(enable: keepScreenOn);
     if (!mounted) return;
-    setState(() => _automaticUpdates = enabled);
-    if (enabled) {
+    setState(() {
+      _automaticUpdates = automaticUpdates;
+      _keepScreenOn = keepScreenOn;
+    });
+    if (automaticUpdates) {
       unawaited(_runMapUpdate(manual: false));
     }
   }
@@ -181,6 +190,14 @@ class _HomePageState extends State<HomePage> {
     if (enabled) {
       unawaited(_runMapUpdate(manual: false));
     }
+  }
+
+  Future<void> _setKeepScreenOn(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('keep_screen_on', enabled);
+    await WakelockPlus.toggle(enable: enabled);
+    if (!mounted) return;
+    setState(() => _keepScreenOn = enabled);
   }
 
   Future<void> _runMapUpdate({required bool manual}) async {
@@ -424,6 +441,19 @@ class _HomePageState extends State<HomePage> {
                       }
                     },
                   ),
+                  SwitchListTile(
+                    title: const Text('Keep screen on'),
+                    subtitle: const Text(
+                      'Prevent the display from sleeping while flying',
+                    ),
+                    value: _keepScreenOn,
+                    onChanged: _setKeepScreenOn,
+                  ),
+                  if (_currentGpsData != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                      child: _TelemetryPanel(location: _currentGpsData!),
+                    ),
                   const Divider(),
                   ...visibleAirports
                       .take(50)
@@ -556,6 +586,13 @@ class _HomePageState extends State<HomePage> {
                       ),
                     ),
                   ),
+                ),
+              if (_currentGpsData != null)
+                Positioned(
+                  left: 12,
+                  right: 88,
+                  bottom: 12,
+                  child: _TelemetryPanel(location: _currentGpsData!),
                 ),
             ],
           ),
@@ -770,6 +807,102 @@ class AppData {
       paths[name.substring(4, 6).toUpperCase()] = entity.path;
     }
     return paths;
+  }
+}
+
+class _TelemetryPanel extends StatelessWidget {
+  final LocationData location;
+
+  const _TelemetryPanel({required this.location});
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.92),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Wrap(
+          spacing: 16,
+          runSpacing: 8,
+          children: [
+            _TelemetryValue(
+              label: 'ALT',
+              value: _metersToFeet(location.altitude),
+              suffix: 'ft',
+            ),
+            _TelemetryValue(
+              label: 'GS',
+              value: _metersPerSecondToKnots(location.speed),
+              suffix: 'kt',
+            ),
+            _TelemetryValue(
+              label: 'HDG',
+              value: _degrees(location.heading),
+              suffix: '°',
+            ),
+            _TelemetryValue(
+              label: 'ACC',
+              value: _meters(location.accuracy),
+              suffix: 'm',
+            ),
+            if (location.verticalAccuracy != null)
+              _TelemetryValue(
+                label: 'VACC',
+                value: _meters(location.verticalAccuracy),
+                suffix: 'm',
+              ),
+            if (location.satelliteNumber != null)
+              _TelemetryValue(
+                label: 'SAT',
+                value: location.satelliteNumber.toString(),
+              ),
+            if (location.provider != null)
+              _TelemetryValue(label: 'SRC', value: location.provider!),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static String _metersToFeet(double? meters) =>
+      meters == null ? '---' : (meters * 3.28084).round().toString();
+
+  static String _metersPerSecondToKnots(double? metersPerSecond) =>
+      metersPerSecond == null
+      ? '---'
+      : (metersPerSecond * 1.94384).round().toString();
+
+  static String _degrees(double? degrees) =>
+      degrees == null ? '---' : degrees.round().toString().padLeft(3, '0');
+
+  static String _meters(double? meters) =>
+      meters == null ? '---' : meters.round().toString();
+}
+
+class _TelemetryValue extends StatelessWidget {
+  final String label;
+  final String value;
+  final String? suffix;
+
+  const _TelemetryValue({
+    required this.label,
+    required this.value,
+    this.suffix,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: Theme.of(context).textTheme.labelSmall),
+        Text(
+          suffix == null ? value : '$value $suffix',
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+      ],
+    );
   }
 }
 
