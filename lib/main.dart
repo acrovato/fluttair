@@ -11,6 +11,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'ofm_assets.dart';
+
 void main() => runApp(const FluttairApp());
 
 class FluttairApp extends StatelessWidget {
@@ -335,7 +337,7 @@ class AppData {
       'assets/database/world.db',
       'database/world.db',
     );
-    final mapAssets = await _discoverMapAssets();
+    final mapAssets = ofmRasterChartAssets;
     final defaultMapPath = await _copyAssetToDocuments(
       'assets/maps/ofm_eb.mbtiles',
       'maps/ofm_eb.mbtiles',
@@ -394,36 +396,6 @@ class AppData {
       flush: true,
     );
     return target.path;
-  }
-
-  static Future<Map<String, String>> _discoverMapAssets() async {
-    // Flutter no longer guarantees the legacy AssetManifest.json asset in
-    // release builds. Keep this explicit list in sync with
-    // tool/download_ofm_maps.py and the files in assets/maps/.
-    const codes = [
-      'EB',
-      'ED',
-      'EF',
-      'EH',
-      'EK',
-      'EP',
-      'ES',
-      'LD',
-      'LF',
-      'LG',
-      'LH',
-      'LI',
-      'LJ',
-      'LK',
-      'LO',
-      'LR',
-      'LS',
-      'LZ',
-    ];
-    return {
-      for (final code in codes)
-        code: 'assets/maps/ofm_${code.toLowerCase()}.mbtiles',
-    };
   }
 }
 
