@@ -4,14 +4,43 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:xml/xml.dart' as xml;
 
 typedef StatusCallback = void Function(String message);
+
+class _DownloadGuard {
+  static const _channel = MethodChannel('eu.kiwi.fluttair/download_service');
+
+  static Future<void> run(String title, Future<void> Function() action) async {
+    final wasWakelockEnabled = await WakelockPlus.enabled;
+    await WakelockPlus.enable();
+    try {
+      await _invokeService('start', {'title': title});
+      await action();
+    } finally {
+      await _invokeService('stop');
+      await WakelockPlus.toggle(enable: wasWakelockEnabled);
+    }
+  }
+
+  static Future<void> _invokeService(
+    String method, [
+    Map<String, Object?>? arguments,
+  ]) async {
+    try {
+      await _channel.invokeMethod<void>(method, arguments);
+    } on MissingPluginException {
+      // Non-Android targets/tests have no foreground-service implementation.
+    }
+  }
+}
 
 class OfmRegion {
   final String code;
@@ -409,6 +438,171 @@ class OfmUpdateService {
     File target, {
     required Duration timeout,
   }) async {
+    await _DownloadGuard.run(
+      'Downloading ${p.basename(target.path)}',
+      () async {
+        await _downloadToFileGuarded(url, target, timeout: timeout);
+      },
+    );
+  }
+
+  static Future<void> _downloadToFileGuarded(
+    String url,
+    File target, {
+    required Duration timeout,
+  }) async {
+    final contentLength = await _contentLength(url, timeout: timeout);
+    if (contentLength != null && contentLength > _rangeDownloadThresholdBytes) {
+      await _downloadRangesToFile(
+        url,
+        target,
+        contentLength: contentLength,
+        timeout: timeout,
+      );
+      return;
+    }
+    await _downloadSingleStreamToFile(url, target, timeout: timeout);
+  }
+
+  static Future<int?> _contentLength(
+    String url, {
+    required Duration timeout,
+  }) async {
+    final client = http.Client();
+    try {
+      final request = http.Request('HEAD', Uri.parse(url));
+      request.headers.addAll(_httpHeaders);
+      final response = await client.send(request).timeout(timeout);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        return null;
+      }
+      final acceptsRanges =
+          response.headers['accept-ranges']?.toLowerCase().contains('bytes') ??
+          false;
+      if (!acceptsRanges) return null;
+      return int.tryParse(response.headers['content-length'] ?? '');
+    } finally {
+      client.close();
+    }
+  }
+
+  static Future<void> _downloadRangesToFile(
+    String url,
+    File target, {
+    required int contentLength,
+    required Duration timeout,
+  }) async {
+    final partsDir = Directory('${target.path}.parts');
+    await partsDir.create(recursive: true);
+    final chunks = <_DownloadChunk>[];
+    for (var start = 0; start < contentLength; start += _chunkSizeBytes) {
+      final end = (start + _chunkSizeBytes - 1).clamp(0, contentLength - 1);
+      chunks.add(
+        _DownloadChunk(
+          index: chunks.length,
+          start: start,
+          end: end,
+          file: File(p.join(partsDir.path, 'part-${chunks.length}')),
+        ),
+      );
+    }
+
+    var nextIndex = 0;
+    Future<void> worker() async {
+      while (true) {
+        final index = nextIndex;
+        nextIndex += 1;
+        if (index >= chunks.length) return;
+        await _downloadChunk(url, chunks[index], timeout: timeout);
+      }
+    }
+
+    await Future.wait([
+      for (var i = 0; i < _parallelDownloads && i < chunks.length; i++)
+        worker(),
+    ]);
+
+    final tmp = File('${target.path}.tmp');
+    if (await tmp.exists()) await tmp.delete();
+    final sink = tmp.openWrite();
+    try {
+      for (final chunk in chunks) {
+        final bytes = await chunk.file.readAsBytes();
+        if (bytes.length != chunk.length) {
+          throw StateError(
+            'Incomplete chunk ${chunk.index}: ${bytes.length}/${chunk.length}',
+          );
+        }
+        sink.add(bytes);
+      }
+      await sink.flush();
+      await sink.close();
+      if (await tmp.length() != contentLength) {
+        throw StateError(
+          'Incomplete download: ${await tmp.length()}/$contentLength bytes',
+        );
+      }
+      if (await target.exists()) await target.delete();
+      await tmp.rename(target.path);
+      await partsDir.delete(recursive: true);
+    } catch (_) {
+      await sink.close();
+      if (await tmp.exists()) await tmp.delete();
+      rethrow;
+    }
+  }
+
+  static Future<void> _downloadChunk(
+    String url,
+    _DownloadChunk chunk, {
+    required Duration timeout,
+  }) async {
+    if (await chunk.file.exists() &&
+        await chunk.file.length() == chunk.length) {
+      return;
+    }
+    await _retry(() async {
+      final client = http.Client();
+      IOSink? sink;
+      try {
+        final request = http.Request('GET', Uri.parse(url));
+        request.headers.addAll(_httpHeaders);
+        request.headers['Range'] = 'bytes=${chunk.start}-${chunk.end}';
+        final response = await client.send(request).timeout(timeout);
+        if (response.statusCode != HttpStatus.partialContent) {
+          throw http.ClientException(
+            'HTTP ${response.statusCode} for range ${chunk.start}-${chunk.end}',
+            Uri.parse(url),
+          );
+        }
+        final tmp = File('${chunk.file.path}.tmp');
+        if (await tmp.exists()) await tmp.delete();
+        sink = tmp.openWrite();
+        await for (final bytes in response.stream.timeout(timeout)) {
+          sink.add(bytes);
+        }
+        await sink.flush();
+        await sink.close();
+        sink = null;
+        if (await tmp.length() != chunk.length) {
+          throw StateError(
+            'Incomplete chunk ${chunk.index}: ${await tmp.length()}/${chunk.length}',
+          );
+        }
+        if (await chunk.file.exists()) await chunk.file.delete();
+        await tmp.rename(chunk.file.path);
+      } finally {
+        await sink?.close();
+        client.close();
+      }
+    });
+  }
+
+  static Future<void> _downloadSingleStreamToFile(
+    String url,
+    File target, {
+    required Duration timeout,
+  }) async {
     final client = http.Client();
     IOSink? sink;
     try {
@@ -439,10 +633,46 @@ class OfmUpdateService {
     }
   }
 
+  static Future<void> _retry(Future<void> Function() action) async {
+    Object? lastError;
+    for (var attempt = 0; attempt < _retryAttempts; attempt++) {
+      try {
+        await action();
+        return;
+      } on Object catch (error) {
+        lastError = error;
+        if (attempt < _retryAttempts - 1) {
+          await Future<void>.delayed(Duration(seconds: 1 << attempt));
+        }
+      }
+    }
+    throw lastError ?? StateError('download failed');
+  }
+
   static const _httpHeaders = {
     'User-Agent': 'Mozilla/5.0 (Android; Fluttair) AppleWebKit/537.36',
     'Accept': 'application/xml,text/xml,application/octet-stream,*/*',
   };
+  static const _chunkSizeBytes = 8 * 1024 * 1024;
+  static const _parallelDownloads = 4;
+  static const _rangeDownloadThresholdBytes = 16 * 1024 * 1024;
+  static const _retryAttempts = 3;
+}
+
+class _DownloadChunk {
+  final int index;
+  final int start;
+  final int end;
+  final File file;
+
+  const _DownloadChunk({
+    required this.index,
+    required this.start,
+    required this.end,
+    required this.file,
+  });
+
+  int get length => end - start + 1;
 }
 
 class _RegionPublication {
