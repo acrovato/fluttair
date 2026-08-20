@@ -479,14 +479,12 @@ class _HomePageState extends State<HomePage> {
                     subtitle: Text('${heliports.length} HELI_CIVIL'),
                     children: _airportSubmenuItems(heliports),
                   ),
-                  if (otherAirports.isNotEmpty)
-                    const ListTile(
-                      dense: true,
-                      title: Text('Other aerodromes'),
-                    ),
-                  ...otherAirports
-                      .take(50)
-                      .map((airport) => _airportDrawerTile(airport)),
+                  ExpansionTile(
+                    leading: const Icon(Icons.public),
+                    title: const Text('Others'),
+                    subtitle: Text('${otherAirports.length} other aerodromes'),
+                    children: _airportSubmenuItems(otherAirports),
+                  ),
                 ],
               ),
             ),
