@@ -305,6 +305,18 @@ class _HomePageState extends State<HomePage> {
         final visibleAirports = data.airportsFor(_selectedCountryCode);
         final visibleNavaids = data.navaidsFor(_selectedCountryCode);
         final visibleAirspaces = data.airspacesFor(_selectedCountryCode);
+        final civilAirports = visibleAirports
+            .where((airport) => airport.type == 'AF_CIVIL')
+            .toList();
+        final heliports = visibleAirports
+            .where((airport) => airport.type == 'HELI_CIVIL')
+            .toList();
+        final otherAirports = visibleAirports
+            .where(
+              (airport) =>
+                  airport.type != 'AF_CIVIL' && airport.type != 'HELI_CIVIL',
+            )
+            .toList();
         final selectedMapPath =
             _selectedMapPath ?? data.mapPathFor(_selectedCountryCode);
         return Scaffold(
@@ -455,19 +467,26 @@ class _HomePageState extends State<HomePage> {
                       child: _TelemetryPanel(location: _currentGpsData!),
                     ),
                   const Divider(),
-                  ...visibleAirports
+                  ExpansionTile(
+                    leading: const Icon(Icons.local_airport),
+                    title: const Text('Civil airfields'),
+                    subtitle: Text('${civilAirports.length} AF_CIVIL'),
+                    children: _airportSubmenuItems(civilAirports),
+                  ),
+                  ExpansionTile(
+                    leading: const Icon(Icons.airplanemode_active),
+                    title: const Text('Heliports'),
+                    subtitle: Text('${heliports.length} HELI_CIVIL'),
+                    children: _airportSubmenuItems(heliports),
+                  ),
+                  if (otherAirports.isNotEmpty)
+                    const ListTile(
+                      dense: true,
+                      title: Text('Other aerodromes'),
+                    ),
+                  ...otherAirports
                       .take(50)
-                      .map(
-                        (airport) => ListTile(
-                          dense: true,
-                          title: Text('${airport.icao}  ${airport.name}'),
-                          subtitle: Text(airport.type),
-                          onTap: () {
-                            Navigator.pop(context);
-                            _mapController.move(airport.position, 10);
-                          },
-                        ),
-                      ),
+                      .map((airport) => _airportDrawerTile(airport)),
                 ],
               ),
             ),
@@ -610,6 +629,33 @@ class _HomePageState extends State<HomePage> {
         message: '${airport.icao} ${airport.name}',
         child: const Icon(Icons.local_airport, color: Colors.indigo, size: 28),
       ),
+    );
+  }
+
+  List<Widget> _airportSubmenuItems(List<Airport> airports) {
+    const limit = 100;
+    return [
+      ...airports.take(limit).map(_airportDrawerTile),
+      if (airports.length > limit)
+        ListTile(
+          dense: true,
+          title: Text('Showing first $limit of ${airports.length}'),
+          subtitle: const Text(
+            'Select a smaller country filter to narrow this list',
+          ),
+        ),
+    ];
+  }
+
+  Widget _airportDrawerTile(Airport airport) {
+    return ListTile(
+      dense: true,
+      title: Text('${airport.icao}  ${airport.name}'),
+      subtitle: Text(airport.type),
+      onTap: () {
+        Navigator.pop(context);
+        _mapController.move(airport.position, 10);
+      },
     );
   }
 
