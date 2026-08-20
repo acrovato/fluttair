@@ -14,7 +14,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
-import 'ofm_assets.dart';
 import 'ofm_update_service.dart';
 
 void main() => runApp(const FluttairApp());
@@ -222,6 +221,50 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<void> _downloadSelectedRasterMap() async {
+    if (_updating) return;
+    if (_selectedCountryCode == 'ALL') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Select a country before downloading a raster chart'),
+        ),
+      );
+      return;
+    }
+    setState(() {
+      _updating = true;
+      _updateStatus = 'Downloading $_selectedCountryCode raster chart...';
+    });
+    try {
+      final result = await OfmUpdateService.downloadRasterChart(
+        _selectedCountryCode,
+        onStatus: (message) {
+          if (mounted) setState(() => _updateStatus = message);
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _data = AppData.load();
+        _selectedMapPath = result.mapPath;
+        _updating = false;
+        _updateStatus = 'Downloaded $_selectedCountryCode raster chart';
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Downloaded $_selectedCountryCode raster chart'),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _updating = false;
+        _updateStatus = 'Map download failed: $error';
+      });
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Map download failed: $error')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<AppData>(
@@ -245,7 +288,8 @@ class _HomePageState extends State<HomePage> {
         final visibleAirports = data.airportsFor(_selectedCountryCode);
         final visibleNavaids = data.navaidsFor(_selectedCountryCode);
         final visibleAirspaces = data.airspacesFor(_selectedCountryCode);
-        final selectedMapPath = _selectedMapPath ?? data.defaultMapPath;
+        final selectedMapPath =
+            _selectedMapPath ?? data.mapPathFor(_selectedCountryCode);
         return Scaffold(
           appBar: AppBar(
             title: Text('Fluttair • AIRAC ${data.airac}'),
@@ -315,20 +359,35 @@ class _HomePageState extends State<HomePage> {
                             value: country.code,
                             child: Text(
                               '${country.code} - ${country.name}'
-                              '${data.mapAssetByCountry.containsKey(country.code) ? '' : ' (no raster chart)'}',
+                              '${data.hasRasterFor(country.code) ? '' : ' (download map)'}',
                             ),
                           ),
                         ),
                       ],
                       onChanged: (value) async {
                         if (value == null) return;
-                        setState(() => _selectedCountryCode = value);
-                        final mapPath = await data.mapPathFor(value);
-                        if (mounted) setState(() => _selectedMapPath = mapPath);
+                        setState(() {
+                          _selectedCountryCode = value;
+                          _selectedMapPath = data.mapPathFor(value);
+                        });
                         final center = data.centerFor(value);
                         if (center != null) _mapController.move(center, 7);
                       },
                     ),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.map),
+                    title: Text(
+                      _selectedCountryCode == 'ALL'
+                          ? 'Download a country raster chart'
+                          : data.hasRasterFor(_selectedCountryCode)
+                          ? 'Update $_selectedCountryCode raster chart'
+                          : 'Download $_selectedCountryCode raster chart',
+                    ),
+                    subtitle: const Text(
+                      'Raster charts are stored on device, not bundled in the APK',
+                    ),
+                    onTap: _updating ? null : _downloadSelectedRasterMap,
                   ),
                   SwitchListTile(
                     title: const Text('Airports'),
@@ -395,14 +454,15 @@ class _HomePageState extends State<HomePage> {
                   onPositionChanged: (camera, _) => _currentZoom = camera.zoom,
                 ),
                 children: [
-                  TileLayer(
-                    key: ValueKey(selectedMapPath),
-                    urlTemplate: 'mbtiles://{z}/{x}/{y}',
-                    tms: true,
-                    tileProvider: MbTilesTileProvider.fromPath(
-                      path: selectedMapPath,
+                  if (selectedMapPath != null)
+                    TileLayer(
+                      key: ValueKey(selectedMapPath),
+                      urlTemplate: 'mbtiles://{z}/{x}/{y}',
+                      tms: true,
+                      tileProvider: MbTilesTileProvider.fromPath(
+                        path: selectedMapPath,
+                      ),
                     ),
-                  ),
                   if (_showAirspace)
                     PolygonLayer(
                       polygons: visibleAirspaces
@@ -481,6 +541,22 @@ class _HomePageState extends State<HomePage> {
                   ],
                 ),
               ),
+              if (selectedMapPath == null)
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  top: 12,
+                  child: Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Text(
+                        _selectedCountryCode == 'ALL'
+                            ? 'No raster chart selected. Choose a country and download its map from the drawer.'
+                            : 'No raster chart downloaded for $_selectedCountryCode. Use the drawer to download it.',
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
         );
@@ -554,10 +630,10 @@ class _HomePageState extends State<HomePage> {
         Text('Airports: ${data.airports.length}'),
         Text('Navaids: ${data.navaids.length}'),
         Text('Airspaces: ${data.airspaces.length}'),
-        Text('Raster charts: ${data.mapAssetByCountry.length}'),
+        Text('Downloaded raster charts: ${data.mapPathByCountry.length}'),
         const SizedBox(height: 12),
         const Text(
-          'Bundled data: OpenFlightMaps OFMX for all published regions, plus all available normal-resolution MBTiles raster charts.',
+          'Bundled data: OpenFlightMaps OFMX navigation data. Raster charts are downloaded on demand per country.',
         ),
       ],
     );
@@ -566,9 +642,7 @@ class _HomePageState extends State<HomePage> {
 
 class AppData {
   final int airac;
-  final String defaultMapPath;
-  final Map<String, String> mapAssetByCountry;
-  final Map<String, String> _copiedMapPathByCountry = {};
+  final Map<String, String> mapPathByCountry;
   final List<Country> countries;
   final List<Airport> airports;
   final List<Navaid> navaids;
@@ -576,8 +650,7 @@ class AppData {
 
   AppData({
     required this.airac,
-    required this.defaultMapPath,
-    required this.mapAssetByCountry,
+    required this.mapPathByCountry,
     required this.countries,
     required this.airports,
     required this.navaids,
@@ -616,23 +689,11 @@ class AppData {
     return LatLng(lat, lng);
   }
 
-  Future<String> mapPathFor(String countryCode) async {
+  bool hasRasterFor(String countryCode) => mapPathFor(countryCode) != null;
+
+  String? mapPathFor(String countryCode) {
     final code = countryCode == 'ALL' ? 'EB' : countryCode;
-    final root = await getApplicationDocumentsDirectory();
-    final updatedMap = File(
-      p.join(root.path, 'maps', 'ofm_${code.toLowerCase()}.mbtiles'),
-    );
-    if (await updatedMap.exists()) return updatedMap.path;
-    final asset = mapAssetByCountry[code];
-    if (asset == null) return defaultMapPath;
-    final copied = _copiedMapPathByCountry[code];
-    if (copied != null) return copied;
-    final path = await _copyAssetToDocumentsIfMissing(
-      asset,
-      'maps/${p.basename(asset)}',
-    );
-    _copiedMapPathByCountry[code] = path;
-    return path;
+    return mapPathByCountry[code];
   }
 
   static Future<AppData> load() async {
@@ -640,8 +701,7 @@ class AppData {
       'assets/database/world.db',
       'database/world.db',
     );
-    final mapAssets = ofmRasterChartAssets;
-    final defaultMapPath = await _defaultMapPath(mapAssets);
+    final mapPaths = await _downloadedMapPaths();
     final db = await openDatabase(dbPath, readOnly: true);
     try {
       final airacRows = await db.query('Airac', where: 'id = 0');
@@ -671,8 +731,7 @@ class AppData {
           .toList();
       return AppData(
         airac: airacRows.isEmpty ? 0 : airacRows.first['number'] as int,
-        defaultMapPath: defaultMapPath,
-        mapAssetByCountry: mapAssets,
+        mapPathByCountry: mapPaths,
         countries: countries,
         airports: airports,
         navaids: navaids,
@@ -699,14 +758,18 @@ class AppData {
     return target.path;
   }
 
-  static Future<String> _defaultMapPath(Map<String, String> mapAssets) async {
+  static Future<Map<String, String>> _downloadedMapPaths() async {
     final root = await getApplicationDocumentsDirectory();
-    final updated = File(p.join(root.path, 'maps', 'ofm_eb.mbtiles'));
-    if (await updated.exists()) return updated.path;
-    return _copyAssetToDocumentsIfMissing(
-      mapAssets['EB'] ?? 'assets/maps/ofm_eb.mbtiles',
-      'maps/ofm_eb.mbtiles',
-    );
+    final mapsDir = Directory(p.join(root.path, 'maps'));
+    if (!await mapsDir.exists()) return {};
+    final paths = <String, String>{};
+    await for (final entity in mapsDir.list()) {
+      if (entity is! File) continue;
+      final name = p.basename(entity.path);
+      if (!name.startsWith('ofm_') || !name.endsWith('.mbtiles')) continue;
+      paths[name.substring(4, 6).toUpperCase()] = entity.path;
+    }
+    return paths;
   }
 }
 

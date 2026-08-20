@@ -41,7 +41,6 @@ flutter:
 
   assets:
     - assets/database/world.db
-    - assets/maps/
     - assets/svg/
 
   fonts:

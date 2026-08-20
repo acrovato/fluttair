@@ -11,8 +11,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:xml/xml.dart' as xml;
 
-import 'ofm_assets.dart';
-
 typedef StatusCallback = void Function(String message);
 
 class OfmRegion {
@@ -34,6 +32,18 @@ class OfmUpdateResult {
     required this.importedRegions,
     required this.rasterCharts,
     required this.alreadyCurrent,
+  });
+}
+
+class RasterChartDownloadResult {
+  final String countryCode;
+  final int airac;
+  final String mapPath;
+
+  const RasterChartDownloadResult({
+    required this.countryCode,
+    required this.airac,
+    required this.mapPath,
   });
 }
 
@@ -90,7 +100,7 @@ class OfmUpdateService {
       return OfmUpdateResult(
         airac: current,
         importedRegions: 0,
-        rasterCharts: ofmRasterChartAssets.length,
+        rasterCharts: await _downloadedRasterChartCount(root),
         alreadyCurrent: true,
       );
     }
@@ -132,7 +142,10 @@ class OfmUpdateService {
         );
         await target.parent.create(recursive: true);
         final tmp = File('${target.path}.tmp');
-        if (!await target.exists() || publication.airac > current) {
+        // Keep the APK and first-run footprint small: automatic AIRAC refreshes
+        // only update raster charts the user has already downloaded. New chart
+        // downloads are user-selected from the drawer.
+        if (await target.exists() && publication.airac > current) {
           onStatus?.call('Downloading $code raster chart...');
           await tmp.writeAsBytes(
             await _get(mbtilesUrl, timeout: const Duration(minutes: 15)),
@@ -140,8 +153,8 @@ class OfmUpdateService {
           );
           if (await target.exists()) await target.delete();
           await tmp.rename(target.path);
+          rasterCharts += 1;
         }
-        rasterCharts += 1;
       }
     }
 
@@ -156,6 +169,63 @@ class OfmUpdateService {
       rasterCharts: rasterCharts,
       alreadyCurrent: false,
     );
+  }
+
+  static Future<RasterChartDownloadResult> downloadRasterChart(
+    String countryCode, {
+    StatusCallback? onStatus,
+  }) async {
+    final region = regions
+        .where((region) => region.code == countryCode)
+        .firstOrNull;
+    if (region == null) {
+      throw StateError('Unknown OpenFlightMaps country code: $countryCode');
+    }
+    onStatus?.call('Discovering latest $countryCode raster chart...');
+    final publication = await _latestPublication(region, _currentAirac(), 8);
+    if (publication == null) {
+      throw StateError('No OpenFlightMaps publication found for $countryCode');
+    }
+    final mbtilesUrl = _mbtilesUrl(publication.document);
+    if (mbtilesUrl == null) {
+      throw StateError(
+        'No normal-resolution raster chart is published for $countryCode',
+      );
+    }
+    final root = await getApplicationDocumentsDirectory();
+    final target = File(
+      p.join(root.path, 'maps', 'ofm_${countryCode.toLowerCase()}.mbtiles'),
+    );
+    await target.parent.create(recursive: true);
+    final tmp = File('${target.path}.tmp');
+    onStatus?.call(
+      'Downloading $countryCode AIRAC ${publication.airac} raster chart...',
+    );
+    await tmp.writeAsBytes(
+      await _get(mbtilesUrl, timeout: const Duration(minutes: 15)),
+      flush: true,
+    );
+    if (await target.exists()) await target.delete();
+    await tmp.rename(target.path);
+    return RasterChartDownloadResult(
+      countryCode: countryCode,
+      airac: publication.airac,
+      mapPath: target.path,
+    );
+  }
+
+  static Future<int> _downloadedRasterChartCount(Directory root) async {
+    final maps = Directory(p.join(root.path, 'maps'));
+    if (!await maps.exists()) return 0;
+    return maps
+        .list()
+        .where(
+          (entity) =>
+              entity is File &&
+              p.basename(entity.path).startsWith('ofm_') &&
+              entity.path.endsWith('.mbtiles'),
+        )
+        .length;
   }
 
   static Future<int> _currentStoredAirac(String dbPath) async {
