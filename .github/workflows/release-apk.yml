@@ -20,6 +20,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           lfs: true
+          fetch-depth: 0
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -48,11 +49,65 @@ jobs:
       - name: Build release APK
         run: flutter build apk --release
 
+      - name: Package release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p dist
+          TAG_NAME="${GITHUB_REF_NAME}"
+          SAFE_TAG_NAME="${TAG_NAME//\//-}"
+          APK_NAME="FluttAir${SAFE_TAG_NAME}.apk"
+          CHANGELOG_NAME="FluttAir${SAFE_TAG_NAME}-CHANGELOG.md"
+          SOURCE_ZIP_NAME="FluttAir${SAFE_TAG_NAME}-source.zip"
+          SOURCE_TAR_NAME="FluttAir${SAFE_TAG_NAME}-source.tar.gz"
+          RELEASE_NOTES_NAME="RELEASE_NOTES.md"
+
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/${APK_NAME}"
+
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            RELEASE_COMMIT="$(git rev-list -n 1 "${TAG_NAME}")"
+            PREVIOUS_TAG="$(git describe --tags --abbrev=0 "${RELEASE_COMMIT}^" 2>/dev/null || true)"
+
+            {
+              echo "# Changelist for ${TAG_NAME}"
+              echo
+              if [[ -n "${PREVIOUS_TAG}" ]]; then
+                echo "Changes since ${PREVIOUS_TAG}:"
+                echo
+                git log --no-merges --pretty=format:'- %s (%h)' "${PREVIOUS_TAG}..${RELEASE_COMMIT}"
+              else
+                echo "Initial tagged release. Included commits:"
+                echo
+                git log --no-merges --pretty=format:'- %s (%h)' "${RELEASE_COMMIT}"
+              fi
+              echo
+            } > "dist/${CHANGELOG_NAME}"
+            cp "dist/${CHANGELOG_NAME}" "dist/${RELEASE_NOTES_NAME}"
+
+            git archive --format=zip --output="dist/${SOURCE_ZIP_NAME}" "${RELEASE_COMMIT}"
+            git archive --format=tar.gz --output="dist/${SOURCE_TAR_NAME}" "${RELEASE_COMMIT}"
+          else
+            {
+              echo "# Changelist for ${TAG_NAME}"
+              echo
+              echo "Manual workflow run on ${GITHUB_REF}."
+              echo
+              git log --no-merges --pretty=format:'- %s (%h)' -20
+              echo
+            } > "dist/${CHANGELOG_NAME}"
+            cp "dist/${CHANGELOG_NAME}" "dist/${RELEASE_NOTES_NAME}"
+            git archive --format=zip --output="dist/${SOURCE_ZIP_NAME}" HEAD
+            git archive --format=tar.gz --output="dist/${SOURCE_TAR_NAME}" HEAD
+          fi
+
+          ls -lh dist
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fluttair-release-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: fluttair-release-assets
+          path: dist/*
           if-no-files-found: error
           retention-days: 30
 
@@ -60,6 +115,6 @@ jobs:
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: build/app/outputs/flutter-apk/app-release.apk
+          body_path: dist/RELEASE_NOTES.md
+          files: dist/*
           fail_on_unmatched_files: true
-          generate_release_notes: true
