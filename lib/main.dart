@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_mbtiles/flutter_map_mbtiles.dart';
+import 'package:location/location.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -41,10 +43,21 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  static const double _defaultZoom = 8;
+  static const double _minZoom = 6;
+  static const double _maxZoom = 11;
+
   late Future<AppData> _data = AppData.load();
   final _mapController = MapController();
+  final Location _location = Location();
+  StreamSubscription<LocationData>? _locationSubscription;
   String _selectedCountryCode = 'ALL';
   String? _selectedMapPath;
+  LatLng? _currentGpsPosition;
+  double? _currentGpsHeading;
+  double _currentZoom = _defaultZoom;
+  bool _gpsTracking = false;
+  bool _fetchingGps = false;
   bool _showAirspace = true;
   bool _showNavaids = true;
   bool _showAirports = true;
@@ -56,6 +69,99 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _loadAutomaticUpdatePreference();
+  }
+
+  @override
+  void dispose() {
+    _locationSubscription?.cancel();
+    super.dispose();
+  }
+
+  Future<bool> _ensureLocationReady() async {
+    var serviceEnabled = await _location.serviceEnabled();
+    if (!serviceEnabled) {
+      serviceEnabled = await _location.requestService();
+      if (!serviceEnabled) return false;
+    }
+
+    var permission = await _location.hasPermission();
+    if (permission == PermissionStatus.denied) {
+      permission = await _location.requestPermission();
+    }
+    if (permission != PermissionStatus.granted &&
+        permission != PermissionStatus.grantedLimited) {
+      return false;
+    }
+
+    await _location.changeSettings(
+      accuracy: LocationAccuracy.navigation,
+      interval: 1000,
+      distanceFilter: 1,
+    );
+    return true;
+  }
+
+  Future<void> _fetchAndFocusGps() async {
+    if (_fetchingGps) return;
+    setState(() => _fetchingGps = true);
+    try {
+      final ready = await _ensureLocationReady();
+      if (!ready) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Location permission/service unavailable'),
+            ),
+          );
+        }
+        return;
+      }
+      final location = await _location.getLocation();
+      _applyLocation(location, focus: true);
+      await _startGpsTracking();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Unable to get GPS position: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _fetchingGps = false);
+    }
+  }
+
+  Future<void> _startGpsTracking() async {
+    final ready = await _ensureLocationReady();
+    if (!ready || !mounted) return;
+    await _locationSubscription?.cancel();
+    _locationSubscription = _location.onLocationChanged.listen((location) {
+      _applyLocation(location, focus: _gpsTracking);
+    });
+    setState(() => _gpsTracking = true);
+  }
+
+  void _applyLocation(LocationData location, {required bool focus}) {
+    final latitude = location.latitude;
+    final longitude = location.longitude;
+    final position = LatLng(latitude, longitude);
+    if (!mounted) return;
+    setState(() {
+      _currentGpsPosition = position;
+      _currentGpsHeading = location.heading;
+      _gpsTracking = true;
+    });
+    if (focus) _mapController.move(position, _currentZoom);
+  }
+
+  void _zoomBy(double delta) {
+    final nextZoom = (_currentZoom + delta)
+        .clamp(_minZoom, _maxZoom)
+        .toDouble();
+    setState(() => _currentZoom = nextZoom);
+    _mapController.move(
+      _currentGpsPosition ?? _mapController.camera.center,
+      nextZoom,
+    );
   }
 
   Future<void> _loadAutomaticUpdatePreference() async {
@@ -239,6 +345,26 @@ class _HomePageState extends State<HomePage> {
                     value: _showAirspace,
                     onChanged: (value) => setState(() => _showAirspace = value),
                   ),
+                  SwitchListTile(
+                    title: const Text('GPS tracking'),
+                    subtitle: Text(
+                      _currentGpsPosition == null
+                          ? 'Fetch GPS to show the yellow plane tracker'
+                          : 'Yellow plane stays focused as GPS changes',
+                    ),
+                    value: _gpsTracking,
+                    onChanged: (value) async {
+                      if (value) {
+                        await _fetchAndFocusGps();
+                      } else {
+                        await _locationSubscription?.cancel();
+                        setState(() {
+                          _locationSubscription = null;
+                          _gpsTracking = false;
+                        });
+                      }
+                    },
+                  ),
                   const Divider(),
                   ...visibleAirports
                       .take(50)
@@ -261,11 +387,12 @@ class _HomePageState extends State<HomePage> {
             children: [
               FlutterMap(
                 mapController: _mapController,
-                options: const MapOptions(
-                  initialCenter: LatLng(50.85, 4.35),
-                  initialZoom: 8,
-                  minZoom: 6,
-                  maxZoom: 11,
+                options: MapOptions(
+                  initialCenter: const LatLng(50.85, 4.35),
+                  initialZoom: _defaultZoom,
+                  minZoom: _minZoom,
+                  maxZoom: _maxZoom,
+                  onPositionChanged: (camera, _) => _currentZoom = camera.zoom,
                 ),
                 children: [
                   TileLayer(
@@ -297,6 +424,8 @@ class _HomePageState extends State<HomePage> {
                     MarkerLayer(
                       markers: visibleAirports.map(_airportMarker).toList(),
                     ),
+                  if (_currentGpsPosition != null)
+                    MarkerLayer(markers: [_gpsMarker(_currentGpsPosition!)]),
                   RichAttributionWidget(
                     attributions: [
                       TextSourceAttribution('© OpenFlightMaps', onTap: () {}),
@@ -307,11 +436,49 @@ class _HomePageState extends State<HomePage> {
               Positioned(
                 right: 12,
                 bottom: 12,
-                child: FloatingActionButton.small(
-                  tooltip: 'Center on Belgium',
-                  onPressed: () =>
-                      _mapController.move(const LatLng(50.85, 4.35), 8),
-                  child: const Icon(Icons.center_focus_strong),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FloatingActionButton.small(
+                      heroTag: 'gps',
+                      tooltip: 'Fetch and focus GPS position',
+                      onPressed: _fetchingGps ? null : _fetchAndFocusGps,
+                      child: _fetchingGps
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.my_location),
+                    ),
+                    const SizedBox(height: 8),
+                    FloatingActionButton.small(
+                      heroTag: 'zoom-in',
+                      tooltip: 'Zoom in around GPS position',
+                      onPressed: () => _zoomBy(1),
+                      child: const Icon(Icons.add),
+                    ),
+                    const SizedBox(height: 8),
+                    FloatingActionButton.small(
+                      heroTag: 'zoom-out',
+                      tooltip: 'Zoom out around GPS position',
+                      onPressed: () => _zoomBy(-1),
+                      child: const Icon(Icons.remove),
+                    ),
+                    const SizedBox(height: 8),
+                    FloatingActionButton.small(
+                      heroTag: 'center-default',
+                      tooltip: _currentGpsPosition == null
+                          ? 'Center on Belgium'
+                          : 'Center on GPS position',
+                      onPressed: () {
+                        final target =
+                            _currentGpsPosition ?? const LatLng(50.85, 4.35);
+                        _mapController.move(target, _currentZoom);
+                      },
+                      child: const Icon(Icons.center_focus_strong),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -344,6 +511,33 @@ class _HomePageState extends State<HomePage> {
           Icons.assistant_photo,
           color: Colors.deepPurple,
           size: 20,
+        ),
+      ),
+    );
+  }
+
+  Marker _gpsMarker(LatLng position) {
+    final heading = (_currentGpsHeading ?? 0) * math.pi / 180.0;
+    return Marker(
+      point: position,
+      width: 56,
+      height: 56,
+      child: Tooltip(
+        message: 'Current GPS position',
+        child: Transform.rotate(
+          angle: heading,
+          child: Container(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: Colors.yellow.withValues(alpha: 0.25),
+            ),
+            child: const Icon(
+              Icons.airplanemode_active,
+              color: Colors.yellow,
+              size: 42,
+              shadows: [Shadow(color: Colors.black87, blurRadius: 4)],
+            ),
+          ),
         ),
       ),
     );
