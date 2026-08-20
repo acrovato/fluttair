@@ -1,6 +1,7 @@
 # Miscellaneous
 *.class
 *.lock
+!pubspec.lock
 *.log
 *.pyc
 *.swp
@@ -28,10 +29,6 @@
 .pub-cache/
 .pub/
 build/
-
-# do not commit db for now
-/assets/database
-/assets/maps
 
 # to disable later
 /ios
