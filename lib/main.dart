@@ -9,9 +9,11 @@ import 'package:flutter_map_mbtiles/flutter_map_mbtiles.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'ofm_assets.dart';
+import 'ofm_update_service.dart';
 
 void main() => runApp(const FluttairApp());
 
@@ -39,13 +41,80 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  late final Future<AppData> _data = AppData.load();
+  late Future<AppData> _data = AppData.load();
   final _mapController = MapController();
   String _selectedCountryCode = 'ALL';
   String? _selectedMapPath;
   bool _showAirspace = true;
   bool _showNavaids = true;
   bool _showAirports = true;
+  bool _automaticUpdates = false;
+  bool _updating = false;
+  String? _updateStatus;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAutomaticUpdatePreference();
+  }
+
+  Future<void> _loadAutomaticUpdatePreference() async {
+    final prefs = await SharedPreferences.getInstance();
+    final enabled = prefs.getBool('automatic_ofm_updates') ?? false;
+    if (!mounted) return;
+    setState(() => _automaticUpdates = enabled);
+    if (enabled) {
+      unawaited(_runMapUpdate(manual: false));
+    }
+  }
+
+  Future<void> _setAutomaticUpdates(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('automatic_ofm_updates', enabled);
+    if (!mounted) return;
+    setState(() => _automaticUpdates = enabled);
+    if (enabled) {
+      unawaited(_runMapUpdate(manual: false));
+    }
+  }
+
+  Future<void> _runMapUpdate({required bool manual}) async {
+    if (_updating) return;
+    setState(() {
+      _updating = true;
+      _updateStatus = 'Checking OpenFlightMaps AIRAC data...';
+    });
+    try {
+      final result = await OfmUpdateService.update(
+        onStatus: (message) {
+          if (mounted) setState(() => _updateStatus = message);
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _data = AppData.load();
+        _selectedMapPath = null;
+        _updating = false;
+        _updateStatus = 'Updated to AIRAC ${result.airac}';
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('OpenFlightMaps updated to AIRAC ${result.airac}'),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _updating = false;
+        _updateStatus = 'Update failed: $error';
+      });
+      if (manual) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('OpenFlightMaps update failed: $error')),
+        );
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -76,6 +145,17 @@ class _HomePageState extends State<HomePage> {
             title: Text('Fluttair • AIRAC ${data.airac}'),
             actions: [
               IconButton(
+                tooltip: 'Update OpenFlightMaps AIRAC data',
+                icon: _updating
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.sync),
+                onPressed: _updating ? null : () => _runMapUpdate(manual: true),
+              ),
+              IconButton(
                 tooltip: 'Show data summary',
                 icon: const Icon(Icons.info_outline),
                 onPressed: () => _showSummary(context, data),
@@ -89,6 +169,30 @@ class _HomePageState extends State<HomePage> {
                   const ListTile(
                     title: Text('Fluttair'),
                     subtitle: Text('OpenFlightMaps bundled regions'),
+                  ),
+                  SwitchListTile(
+                    title: const Text('Automatic map updates'),
+                    subtitle: Text(
+                      _updating
+                          ? (_updateStatus ?? 'Updating in background...')
+                          : 'Check for latest AIRAC after launch',
+                    ),
+                    value: _automaticUpdates,
+                    onChanged: _setAutomaticUpdates,
+                  ),
+                  ListTile(
+                    leading: _updating
+                        ? const SizedBox(
+                            width: 24,
+                            height: 24,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.download),
+                    title: const Text('Update AIRAC data now'),
+                    subtitle: Text(
+                      _updateStatus ?? 'Download latest OpenFlightMaps data',
+                    ),
+                    onTap: _updating ? null : () => _runMapUpdate(manual: true),
                   ),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -320,11 +424,16 @@ class AppData {
 
   Future<String> mapPathFor(String countryCode) async {
     final code = countryCode == 'ALL' ? 'EB' : countryCode;
+    final root = await getApplicationDocumentsDirectory();
+    final updatedMap = File(
+      p.join(root.path, 'maps', 'ofm_${code.toLowerCase()}.mbtiles'),
+    );
+    if (await updatedMap.exists()) return updatedMap.path;
     final asset = mapAssetByCountry[code];
     if (asset == null) return defaultMapPath;
     final copied = _copiedMapPathByCountry[code];
     if (copied != null) return copied;
-    final path = await _copyAssetToDocuments(
+    final path = await _copyAssetToDocumentsIfMissing(
       asset,
       'maps/${p.basename(asset)}',
     );
@@ -333,15 +442,12 @@ class AppData {
   }
 
   static Future<AppData> load() async {
-    final dbPath = await _copyAssetToDocuments(
+    final dbPath = await _copyAssetToDocumentsIfMissing(
       'assets/database/world.db',
       'database/world.db',
     );
     final mapAssets = ofmRasterChartAssets;
-    final defaultMapPath = await _copyAssetToDocuments(
-      'assets/maps/ofm_eb.mbtiles',
-      'maps/ofm_eb.mbtiles',
-    );
+    final defaultMapPath = await _defaultMapPath(mapAssets);
     final db = await openDatabase(dbPath, readOnly: true);
     try {
       final airacRows = await db.query('Airac', where: 'id = 0');
@@ -383,19 +489,30 @@ class AppData {
     }
   }
 
-  static Future<String> _copyAssetToDocuments(
+  static Future<String> _copyAssetToDocumentsIfMissing(
     String asset,
     String relativePath,
   ) async {
     final root = await getApplicationDocumentsDirectory();
     final target = File(p.join(root.path, relativePath));
     await target.parent.create(recursive: true);
+    if (await target.exists()) return target.path;
     final ByteData data = await rootBundle.load(asset);
     await target.writeAsBytes(
       data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
       flush: true,
     );
     return target.path;
+  }
+
+  static Future<String> _defaultMapPath(Map<String, String> mapAssets) async {
+    final root = await getApplicationDocumentsDirectory();
+    final updated = File(p.join(root.path, 'maps', 'ofm_eb.mbtiles'));
+    if (await updated.exists()) return updated.path;
+    return _copyAssetToDocumentsIfMissing(
+      mapAssets['EB'] ?? 'assets/maps/ofm_eb.mbtiles',
+      'maps/ofm_eb.mbtiles',
+    );
   }
 }
 

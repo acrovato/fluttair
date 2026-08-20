@@ -1,0 +1,568 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:archive/archive.dart';
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite/sqflite.dart';
+import 'package:xml/xml.dart' as xml;
+
+import 'ofm_assets.dart';
+
+typedef StatusCallback = void Function(String message);
+
+class OfmRegion {
+  final String code;
+  final String name;
+  final String region;
+
+  const OfmRegion(this.code, this.name, this.region);
+}
+
+class OfmUpdateResult {
+  final int airac;
+  final int importedRegions;
+  final int rasterCharts;
+  final bool alreadyCurrent;
+
+  const OfmUpdateResult({
+    required this.airac,
+    required this.importedRegions,
+    required this.rasterCharts,
+    required this.alreadyCurrent,
+  });
+}
+
+class OfmUpdateService {
+  static const regions = [
+    OfmRegion('EB', 'Belgium', 'EBBU'),
+    OfmRegion('ED', 'Germany', 'ED'),
+    OfmRegion('EF', 'Finland', 'EFIN'),
+    OfmRegion('EH', 'Netherlands', 'EHAA'),
+    OfmRegion('EK', 'Denmark', 'EKDK'),
+    OfmRegion('EP', 'Poland', 'EPWW'),
+    OfmRegion('ES', 'Sweden', 'ESAA'),
+    OfmRegion('FA', 'South Africa', 'FA'),
+    OfmRegion('FY', 'Namibia', 'FYWH'),
+    OfmRegion('LD', 'Croatia', 'LDZO'),
+    OfmRegion('LF', 'France', 'LF'),
+    OfmRegion('LG', 'Greece', 'LGGG'),
+    OfmRegion('LH', 'Hungary', 'LHCC'),
+    OfmRegion('LI', 'Italy', 'LI'),
+    OfmRegion('LJ', 'Slovenia', 'LJLA'),
+    OfmRegion('LK', 'Czech Republic', 'LKAA'),
+    OfmRegion('LM', 'Malta', 'LMMM'),
+    OfmRegion('LO', 'Austria', 'LOVV'),
+    OfmRegion('LR', 'Romania', 'LRBB'),
+    OfmRegion('LS', 'Switzerland', 'LSAS'),
+    OfmRegion('LZ', 'Slovakia', 'LZBB'),
+  ];
+
+  static Future<OfmUpdateResult> update({StatusCallback? onStatus}) async {
+    final root = await getApplicationDocumentsDirectory();
+    final dataDir = Directory(p.join(root.path, 'ofm-update-cache'));
+    await dataDir.create(recursive: true);
+    final dbPath = p.join(root.path, 'database', 'world.db');
+    final current = await _currentStoredAirac(dbPath);
+    final startAirac = _currentAirac();
+    final latest = <_RegionPublication>[];
+
+    onStatus?.call('Discovering latest available AIRAC...');
+    for (final region in regions) {
+      final publication = await _latestPublication(region, startAirac, 8);
+      if (publication != null) {
+        latest.add(publication);
+      }
+    }
+    if (latest.isEmpty) {
+      throw StateError('No OpenFlightMaps publication XML found');
+    }
+    final latestAirac = latest
+        .map((pub) => pub.airac)
+        .reduce((a, b) => a > b ? a : b);
+
+    if (current >= latestAirac) {
+      onStatus?.call('AIRAC $current is already current');
+      return OfmUpdateResult(
+        airac: current,
+        importedRegions: 0,
+        rasterCharts: ofmRasterChartAssets.length,
+        alreadyCurrent: true,
+      );
+    }
+
+    final tmpDb = p.join(root.path, 'database', 'world.db.tmp');
+    await Directory(p.dirname(tmpDb)).create(recursive: true);
+    final db = await openDatabase(tmpDb);
+    final importer = _OfmxImporter(db);
+    await importer.createSchema(latestAirac);
+
+    var countryId = 1;
+    var rasterCharts = 0;
+    for (final publication in latest) {
+      final code = publication.region.code;
+      onStatus?.call('Downloading $code AIRAC ${publication.airac}...');
+      final ofmxUrl = _ofmxUrl(publication.document);
+      if (ofmxUrl != null) {
+        final zipBytes = await _get(
+          ofmxUrl,
+          timeout: const Duration(minutes: 10),
+        );
+        final ofmxBytes = _extractLargestOfmx(zipBytes);
+        if (ofmxBytes != null) {
+          final document = xml.XmlDocument.parse(utf8.decode(ofmxBytes));
+          await importer.import(
+            document.rootElement,
+            countryId,
+            code,
+            publication.region.name,
+          );
+          countryId += 1;
+        }
+      }
+
+      final mbtilesUrl = _mbtilesUrl(publication.document);
+      if (mbtilesUrl != null) {
+        final target = File(
+          p.join(root.path, 'maps', 'ofm_${code.toLowerCase()}.mbtiles'),
+        );
+        await target.parent.create(recursive: true);
+        final tmp = File('${target.path}.tmp');
+        if (!await target.exists() || publication.airac > current) {
+          onStatus?.call('Downloading $code raster chart...');
+          await tmp.writeAsBytes(
+            await _get(mbtilesUrl, timeout: const Duration(minutes: 15)),
+            flush: true,
+          );
+          if (await target.exists()) await target.delete();
+          await tmp.rename(target.path);
+        }
+        rasterCharts += 1;
+      }
+    }
+
+    await db.close();
+    final finalDb = File(dbPath);
+    if (await finalDb.exists()) await finalDb.delete();
+    await File(tmpDb).rename(dbPath);
+    onStatus?.call('Loaded AIRAC $latestAirac');
+    return OfmUpdateResult(
+      airac: latestAirac,
+      importedRegions: countryId - 1,
+      rasterCharts: rasterCharts,
+      alreadyCurrent: false,
+    );
+  }
+
+  static Future<int> _currentStoredAirac(String dbPath) async {
+    final dbFile = File(dbPath);
+    if (!await dbFile.exists()) {
+      await _copyBundledDb(dbPath);
+    }
+    try {
+      final db = await openDatabase(dbPath, readOnly: true);
+      try {
+        final rows = await db.query('Airac', where: 'id = 0');
+        return rows.isEmpty ? 0 : (rows.first['number'] as int? ?? 0);
+      } finally {
+        await db.close();
+      }
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  static Future<void> _copyBundledDb(String dbPath) async {
+    final target = File(dbPath);
+    await target.parent.create(recursive: true);
+    final data = await rootBundle.load('assets/database/world.db');
+    await target.writeAsBytes(
+      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      flush: true,
+    );
+  }
+
+  static Future<_RegionPublication?> _latestPublication(
+    OfmRegion region,
+    int startAirac,
+    int lookback,
+  ) async {
+    for (final airac in _candidateAiracs(startAirac, lookback)) {
+      final url = Uri.https(
+        'snapshots.openflightmaps.org',
+        '/publicationServices/${region.region}_$airac.xml',
+      );
+      try {
+        final bytes = await _get(
+          url.toString(),
+          timeout: const Duration(seconds: 45),
+        );
+        if (_isXml(bytes)) {
+          return _RegionPublication(
+            region: region,
+            airac: airac,
+            document: xml.XmlDocument.parse(utf8.decode(bytes)),
+          );
+        }
+      } on http.ClientException {
+        // Try older AIRAC.
+      } on SocketException {
+        rethrow;
+      }
+    }
+    return null;
+  }
+
+  static List<int> _candidateAiracs(int start, int lookback) {
+    final today = DateTime.now();
+    final candidates = <int>[];
+    for (var daysBack = 0; daysBack <= lookback * 28; daysBack += 28) {
+      final value = _currentAirac(today.subtract(Duration(days: daysBack)));
+      if (value <= start && !candidates.contains(value)) candidates.add(value);
+    }
+    if (!candidates.contains(start)) candidates.insert(0, start);
+    return candidates;
+  }
+
+  static int _currentAirac([DateTime? date]) {
+    final now = date ?? DateTime.now();
+    var cycle = DateTime(2003, 1, 23);
+    var counter = 0;
+    var lastYearCount = 0;
+    var year = now.year;
+    while (cycle.isBefore(now)) {
+      if (cycle.year == now.year - 1) lastYearCount += 1;
+      if (cycle.year == now.year) counter += 1;
+      cycle = cycle.add(const Duration(days: 28));
+    }
+    if (counter == 0) {
+      year -= 1;
+      counter = lastYearCount;
+    }
+    return int.parse(year.toString().substring(2)) * 100 + counter;
+  }
+
+  static bool _isXml(Uint8List bytes) {
+    final trimmed = String.fromCharCodes(bytes.take(8)).trimLeft();
+    return trimmed.startsWith('<') || trimmed.startsWith('\ufeff<');
+  }
+
+  static String? _ofmxUrl(xml.XmlDocument document) {
+    for (final element in document.findAllElements('download')) {
+      final url = element.getAttribute('URL') ?? '';
+      if (url.toLowerCase().contains('/ofmx/') ||
+          url.toLowerCase().contains('ofmx_')) {
+        return url.replaceFirst('http://', 'https://');
+      }
+    }
+    return null;
+  }
+
+  static String? _mbtilesUrl(xml.XmlDocument document) {
+    for (final element in document.findAllElements('variant')) {
+      final url = element.getAttribute('URL') ?? '';
+      if (url.endsWith('_256.mbtiles') && !url.contains('@2x')) {
+        return url.replaceFirst('http://', 'https://');
+      }
+    }
+    return null;
+  }
+
+  static Uint8List? _extractLargestOfmx(Uint8List zipBytes) {
+    final archive = ZipDecoder().decodeBytes(zipBytes);
+    ArchiveFile? best;
+    for (final file in archive.files) {
+      final lower = file.name.toLowerCase();
+      final looksLikeOfmx =
+          lower.endsWith('.ofmx') || p.basename(lower).startsWith('ofmx_');
+      if (!file.isFile || !looksLikeOfmx) continue;
+      if (best == null || file.size > best.size) best = file;
+    }
+    return best?.readBytes();
+  }
+
+  static Future<Uint8List> _get(String url, {required Duration timeout}) async {
+    final response = await http.get(Uri.parse(url)).timeout(timeout);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw http.ClientException(
+        'HTTP ${response.statusCode} for $url',
+        Uri.parse(url),
+      );
+    }
+    return response.bodyBytes;
+  }
+}
+
+class _RegionPublication {
+  final OfmRegion region;
+  final int airac;
+  final xml.XmlDocument document;
+
+  const _RegionPublication({
+    required this.region,
+    required this.airac,
+    required this.document,
+  });
+}
+
+class _ImportState {
+  int airportId = 1;
+  int runwayId = 1;
+  int frequencyId = 1;
+  int airspaceId = 1;
+  int navaidId = 1;
+}
+
+class _OfmxImporter {
+  final Database db;
+  final _ImportState state = _ImportState();
+
+  _OfmxImporter(this.db);
+
+  Future<void> createSchema(int airac) async {
+    await db.execute('DROP TABLE IF EXISTS Airac');
+    await db.execute('DROP TABLE IF EXISTS Countries');
+    await db.execute('DROP TABLE IF EXISTS Airports');
+    await db.execute('DROP TABLE IF EXISTS Runways');
+    await db.execute('DROP TABLE IF EXISTS Frequencies');
+    await db.execute('DROP TABLE IF EXISTS Airspaces');
+    await db.execute('DROP TABLE IF EXISTS Navaids');
+    await db.execute(
+      'CREATE TABLE Airac (id INTEGER PRIMARY KEY, number INTEGER)',
+    );
+    await db.execute(
+      'CREATE TABLE Countries (id INTEGER PRIMARY KEY, name TEXT, code TEXT)',
+    );
+    await db.execute('''CREATE TABLE Airports (
+      id INTEGER PRIMARY KEY, icao TEXT, name TEXT, type TEXT, country TEXT,
+      countryId INTEGER, latitude REAL, longitude REAL, elevation INTEGER,
+      elevationUnit TEXT)''');
+    await db.execute('''CREATE TABLE Runways (
+      id INTEGER PRIMARY KEY, airportId INTEGER, name TEXT, surface TEXT,
+      length INTEGER, lengthUnit TEXT, width INTEGER, widthUnit TEXT)''');
+    await db.execute('''CREATE TABLE Frequencies (
+      id INTEGER PRIMARY KEY, airportId INTEGER, callsign TEXT,
+      frequency TEXT, category TEXT, type TEXT)''');
+    await db.execute('''CREATE TABLE Airspaces (
+      id INTEGER PRIMARY KEY, countryId INTEGER, name TEXT, category TEXT,
+      ceiling TEXT, ceilingUnit TEXT, ceilingRef TEXT, floor TEXT,
+      floorUnit TEXT, floorRef TEXT, lat TEXT, lng TEXT)''');
+    await db.execute('''CREATE TABLE Navaids (
+      id INTEGER PRIMARY KEY, countryId INTEGER, name TEXT, type TEXT,
+      callsign TEXT, latitude REAL, longitude REAL, elevation INTEGER,
+      elevationUnit TEXT, frequency TEXT, channel TEXT, range TEXT,
+      rangeUnit TEXT)''');
+    await db.insert('Airac', {'id': 0, 'number': airac});
+  }
+
+  Future<void> import(
+    xml.XmlElement root,
+    int countryId,
+    String code,
+    String name,
+  ) async {
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      batch.insert('Countries', {'id': countryId, 'name': name, 'code': code});
+      final airportIdByIcao = <String, int>{};
+
+      for (final ahp in root.findElements('Ahp')) {
+        final uid = _child(ahp, 'AhpUid');
+        final icao = _text(ahp, 'codeIcao').ifEmpty(_text(uid, 'codeId'));
+        if (icao.isEmpty) continue;
+        final airportId = state.airportId++;
+        airportIdByIcao[icao] = airportId;
+        final airportName = _text(ahp, 'txtName').ifEmpty(icao);
+        batch.insert('Airports', {
+          'id': airportId,
+          'icao': icao,
+          'name': airportName,
+          'type': _airportType(_text(ahp, 'codeType'), airportName),
+          'country': name,
+          'countryId': countryId,
+          'latitude': _coord(_text(ahp, 'geoLat')),
+          'longitude': _coord(_text(ahp, 'geoLong')),
+          'elevation': _toInt(_text(ahp, 'valElev')),
+          'elevationUnit': _text(ahp, 'uomDistVer').ifEmpty('ft'),
+        });
+      }
+
+      for (final rwy in root.findElements('Rwy')) {
+        final uid = _child(rwy, 'RwyUid');
+        batch.insert('Runways', {
+          'id': state.runwayId++,
+          'airportId': airportIdByIcao[_childUidCode(uid, 'AhpUid')] ?? 0,
+          'name': _text(uid, 'txtDesig'),
+          'surface': _normalizeSurface(_text(rwy, 'codeComposition')),
+          'length': _toInt(_text(rwy, 'valLen')),
+          'lengthUnit': _text(rwy, 'uomDimRwy').ifEmpty('m'),
+          'width': _toInt(_text(rwy, 'valWid')),
+          'widthUnit': _text(rwy, 'uomDimRwy').ifEmpty('m'),
+        });
+      }
+
+      for (final fqy in root.findElements('Fqy')) {
+        final fqUid = _child(fqy, 'FqyUid');
+        final uni = _child(_child(fqUid, 'SerUid'), 'UniUid');
+        final cdl = _child(fqy, 'Cdl');
+        batch.insert('Frequencies', {
+          'id': state.frequencyId++,
+          'airportId': 0,
+          'callsign': _text(cdl, 'txtCallSign').ifEmpty(_text(uni, 'txtName')),
+          'frequency': _text(fqUid, 'valFreqTrans'),
+          'category': 'COM',
+          'type': _text(uni, 'codeType').ifEmpty(_text(fqy, 'codeType')),
+        });
+      }
+
+      final aseByUid = {
+        for (final ase in root.findElements('Ase'))
+          _uidKey(_child(ase, 'AseUid')): ase,
+      };
+      for (final abd in root.findElements('Abd')) {
+        final aseUid = _child(_child(abd, 'AbdUid'), 'AseUid');
+        final ase = aseByUid[_uidKey(aseUid)];
+        final points = abd.findElements('Avx').toList();
+        if (ase == null || points.isEmpty) continue;
+        batch.insert('Airspaces', {
+          'id': state.airspaceId++,
+          'countryId': countryId,
+          'name': _text(ase, 'txtName').ifEmpty(_text(aseUid, 'codeId')),
+          'category': _mapAirspaceCategory(_text(aseUid, 'codeType')),
+          'ceiling': _text(ase, 'valDistVerUpper').ifEmpty('0'),
+          'ceilingUnit': _airspaceUnit(_text(ase, 'uomDistVerUpper')),
+          'ceilingRef': _airspaceFloorRef(_text(ase, 'codeDistVerUpper')),
+          'floor': _text(ase, 'valDistVerLower').ifEmpty('0'),
+          'floorUnit': _airspaceUnit(_text(ase, 'uomDistVerLower')),
+          'floorRef': _airspaceFloorRef(_text(ase, 'codeDistVerLower')),
+          'lat': points
+              .map((point) => _coord(_text(point, 'geoLat')))
+              .join(','),
+          'lng': points
+              .map((point) => _coord(_text(point, 'geoLong')))
+              .join(','),
+        });
+      }
+
+      for (final tag in ['Vor', 'Dme', 'Tcn', 'Ndb']) {
+        for (final nav in root.findElements(tag)) {
+          final uid = _child(nav, '${tag}Uid');
+          final range = _parseRange(_text(nav, 'txtRmk'));
+          batch.insert('Navaids', {
+            'id': state.navaidId++,
+            'countryId': countryId,
+            'name': _text(nav, 'txtName').ifEmpty(_text(uid, 'codeId')),
+            'type': _text(nav, 'codeType').ifEmpty(tag.toUpperCase()),
+            'callsign': _text(uid, 'codeId'),
+            'latitude': _coord(_text(uid, 'geoLat')),
+            'longitude': _coord(_text(uid, 'geoLong')),
+            'elevation': _toInt(_text(nav, 'valElev')),
+            'elevationUnit': _text(nav, 'uomDistVer').ifEmpty('ft'),
+            'frequency': _text(
+              nav,
+              'valFreq',
+            ).ifEmpty(_text(nav, 'valGhostFreq')),
+            'channel': _text(nav, 'codeChannel'),
+            'range': range.$1,
+            'rangeUnit': range.$2,
+          });
+        }
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+}
+
+extension on String {
+  String ifEmpty(String fallback) => isEmpty ? fallback : this;
+}
+
+xml.XmlElement? _child(xml.XmlElement? element, String name) =>
+    element?.getElement(name);
+
+String _text(xml.XmlElement? element, String name, [String fallback = '']) =>
+    element?.getElement(name)?.innerText.trim() ?? fallback;
+
+String _childUidCode(xml.XmlElement? element, String uidName) =>
+    _text(_child(element, uidName), 'codeId');
+
+String _uidKey(xml.XmlElement? element) =>
+    element?.getAttribute('mid') ?? _text(element, 'codeId');
+
+int _toInt(String value) =>
+    int.tryParse(double.tryParse(value)?.toStringAsFixed(0) ?? '') ?? 0;
+
+double _coord(String value) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) return 0;
+  final hemi = trimmed.substring(trimmed.length - 1).toUpperCase();
+  final sign = (hemi == 'S' || hemi == 'W') ? -1 : 1;
+  final number = ['N', 'S', 'E', 'W'].contains(hemi)
+      ? trimmed.substring(0, trimmed.length - 1)
+      : trimmed;
+  return sign * (double.tryParse(number) ?? 0);
+}
+
+String _airportType(String codeType, String name) {
+  final upperCode = codeType.toUpperCase();
+  final upperName = name.toUpperCase();
+  if (upperCode == 'HP') return 'HELI_CIVIL';
+  if (upperName.contains('MIL')) return 'AD_MIL';
+  if (upperCode == 'AD') return 'AF_CIVIL';
+  return upperCode.isEmpty ? 'AD' : upperCode;
+}
+
+String _normalizeSurface(String value) {
+  final upper = value.toUpperCase();
+  return {
+        'ASPHALT': 'ASPH',
+        'ASPH': 'ASPH',
+        'CONCRETE': 'CONC',
+        'CONC': 'CONC',
+        'GRASS': 'GRAS',
+        'GRAS': 'GRAS',
+        'GRAVEL': 'GRVL',
+        'GRVL': 'GRVL',
+        'SAND': 'SAND',
+        'SNOW': 'SNOW',
+        'WATER': 'WATE',
+        'WATE': 'WATE',
+        'SOIL': 'SOIL',
+      }[upper] ??
+      (upper.length > 4 ? upper.substring(0, 4) : upper);
+}
+
+String _airspaceFloorRef(String code) =>
+    code.toUpperCase() == 'STD' ? 'STD' : 'MSL';
+
+String _airspaceUnit(String unit) => unit.toUpperCase() == 'FL' ? 'FL' : 'ft';
+
+String _mapAirspaceCategory(String codeType) {
+  final upper = codeType.toUpperCase();
+  return {
+        'PROTECT': 'RESTRICTED',
+        'D': 'DANGER',
+        'R': 'RESTRICTED',
+        'P': 'PROHIBITED',
+        'CTR': 'CTR',
+        'TMA': 'D',
+        'CBA': 'RESTRICTED',
+        'TRA': 'RESTRICTED',
+        'TSA': 'RESTRICTED',
+        'GLIDING': 'GLIDING',
+        'RMZ': 'RMZ',
+      }[upper] ??
+      (upper.isEmpty ? 'D' : upper);
+}
+
+(String, String) _parseRange(String remark) {
+  final match = RegExp(
+    r'DOC:\s*([0-9]+(?:\.[0-9]+)?)\s*NM',
+    caseSensitive: false,
+  ).firstMatch(remark);
+  return match == null ? ('', '') : (match.group(1)!, 'nm');
+}
