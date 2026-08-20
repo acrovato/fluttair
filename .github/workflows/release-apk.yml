@@ -44,7 +44,12 @@ jobs:
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Test
-        run: flutter test
+        run: |
+          if [ -d test ]; then
+            flutter test
+          else
+            echo "No test directory found; skipping flutter test."
+          fi
 
       - name: Build release APK
         run: flutter build apk --release
