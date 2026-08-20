@@ -147,9 +147,10 @@ class OfmUpdateService {
         // downloads are user-selected from the drawer.
         if (await target.exists() && publication.airac > current) {
           onStatus?.call('Downloading $code raster chart...');
-          await tmp.writeAsBytes(
-            await _get(mbtilesUrl, timeout: const Duration(minutes: 15)),
-            flush: true,
+          await _downloadToFile(
+            mbtilesUrl,
+            tmp,
+            timeout: const Duration(minutes: 20),
           );
           if (await target.exists()) await target.delete();
           await tmp.rename(target.path);
@@ -181,36 +182,51 @@ class OfmUpdateService {
     if (region == null) {
       throw StateError('Unknown OpenFlightMaps country code: $countryCode');
     }
-    onStatus?.call('Discovering latest $countryCode raster chart...');
-    final publication = await _latestPublication(region, _currentAirac(), 8);
-    if (publication == null) {
-      throw StateError('No OpenFlightMaps publication found for $countryCode');
-    }
-    final mbtilesUrl = _mbtilesUrl(publication.document);
-    if (mbtilesUrl == null) {
-      throw StateError(
-        'No normal-resolution raster chart is published for $countryCode',
-      );
-    }
     final root = await getApplicationDocumentsDirectory();
     final target = File(
       p.join(root.path, 'maps', 'ofm_${countryCode.toLowerCase()}.mbtiles'),
     );
     await target.parent.create(recursive: true);
     final tmp = File('${target.path}.tmp');
-    onStatus?.call(
-      'Downloading $countryCode AIRAC ${publication.airac} raster chart...',
-    );
-    await tmp.writeAsBytes(
-      await _get(mbtilesUrl, timeout: const Duration(minutes: 15)),
-      flush: true,
-    );
-    if (await target.exists()) await target.delete();
-    await tmp.rename(target.path);
-    return RasterChartDownloadResult(
-      countryCode: countryCode,
-      airac: publication.airac,
-      mapPath: target.path,
+
+    onStatus?.call('Discovering latest $countryCode raster chart...');
+    Object? lastError;
+    for (final airac in _candidateAiracs(_currentAirac(), 8)) {
+      final urls = <String>[];
+      try {
+        final publication = await _latestPublication(region, airac, 0);
+        final publishedUrl = publication == null
+            ? null
+            : _mbtilesUrl(publication.document);
+        if (publishedUrl != null) urls.add(publishedUrl);
+      } on Object catch (error) {
+        lastError = error;
+      }
+
+      final directUrl = _directMbtilesUrl(region, airac);
+      if (!urls.contains(directUrl)) urls.add(directUrl);
+
+      for (final url in urls) {
+        try {
+          onStatus?.call(
+            'Downloading $countryCode AIRAC $airac raster chart...',
+          );
+          await _downloadToFile(url, tmp, timeout: const Duration(minutes: 20));
+          if (await target.exists()) await target.delete();
+          await tmp.rename(target.path);
+          return RasterChartDownloadResult(
+            countryCode: countryCode,
+            airac: airac,
+            mapPath: target.path,
+          );
+        } on Object catch (error) {
+          lastError = error;
+        }
+      }
+    }
+
+    throw StateError(
+      'No downloadable OpenFlightMaps raster chart found for $countryCode: $lastError',
     );
   }
 
@@ -261,6 +277,7 @@ class OfmUpdateService {
     int startAirac,
     int lookback,
   ) async {
+    Object? lastError;
     for (final airac in _candidateAiracs(startAirac, lookback)) {
       final url = Uri.https(
         'snapshots.openflightmaps.org',
@@ -278,11 +295,25 @@ class OfmUpdateService {
             document: xml.XmlDocument.parse(utf8.decode(bytes)),
           );
         }
-      } on http.ClientException {
+        final preview = utf8.decode(
+          bytes.take(120).toList(),
+          allowMalformed: true,
+        );
+        lastError = 'non-XML response for $url: $preview';
+      } on http.ClientException catch (error) {
+        lastError = error;
+        // Try older AIRAC.
+      } on TimeoutException catch (error) {
+        lastError = error;
         // Try older AIRAC.
       } on SocketException {
         rethrow;
       }
+    }
+    if (lastError != null) {
+      throw StateError(
+        'No OpenFlightMaps publication found for ${region.code}: $lastError',
+      );
     }
     return null;
   }
@@ -342,6 +373,11 @@ class OfmUpdateService {
     return null;
   }
 
+  static String _directMbtilesUrl(OfmRegion region, int airac) {
+    final regionCode = region.region.toLowerCase();
+    return 'https://snapshots.openflightmaps.org/live/$airac/tiles/$regionCode/noninteractive/epsg3857/${regionCode}_256.mbtiles';
+  }
+
   static Uint8List? _extractLargestOfmx(Uint8List zipBytes) {
     final archive = ZipDecoder().decodeBytes(zipBytes);
     ArchiveFile? best;
@@ -356,7 +392,9 @@ class OfmUpdateService {
   }
 
   static Future<Uint8List> _get(String url, {required Duration timeout}) async {
-    final response = await http.get(Uri.parse(url)).timeout(timeout);
+    final response = await http
+        .get(Uri.parse(url), headers: _httpHeaders)
+        .timeout(timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw http.ClientException(
         'HTTP ${response.statusCode} for $url',
@@ -365,6 +403,46 @@ class OfmUpdateService {
     }
     return response.bodyBytes;
   }
+
+  static Future<void> _downloadToFile(
+    String url,
+    File target, {
+    required Duration timeout,
+  }) async {
+    final client = http.Client();
+    IOSink? sink;
+    try {
+      final request = http.Request('GET', Uri.parse(url));
+      request.headers.addAll(_httpHeaders);
+      final response = await client.send(request).timeout(timeout);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw http.ClientException(
+          'HTTP ${response.statusCode} for $url',
+          Uri.parse(url),
+        );
+      }
+      await target.parent.create(recursive: true);
+      if (await target.exists()) await target.delete();
+      sink = target.openWrite();
+      await for (final chunk in response.stream.timeout(timeout)) {
+        sink.add(chunk);
+      }
+      await sink.flush();
+      await sink.close();
+      sink = null;
+    } catch (_) {
+      await sink?.close();
+      if (await target.exists()) await target.delete();
+      rethrow;
+    } finally {
+      client.close();
+    }
+  }
+
+  static const _httpHeaders = {
+    'User-Agent': 'Mozilla/5.0 (Android; Fluttair) AppleWebKit/537.36',
+    'Accept': 'application/xml,text/xml,application/octet-stream,*/*',
+  };
 }
 
 class _RegionPublication {
