@@ -16,21 +16,43 @@ import 'package:sqflite/sqflite.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'ofm_update_service.dart';
+import 'app_settings.dart';
+import 'aviation_services.dart';
+import 'settings_page.dart';
 
-void main() => runApp(const FluttairApp());
+final AppSettings appSettings = AppSettings();
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await appSettings.load();
+  runApp(const FluttairApp());
+}
 
 class FluttairApp extends StatelessWidget {
   const FluttairApp({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Fluttair',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.blueAccent),
-        useMaterial3: true,
-      ),
-      home: const HomePage(),
+    return AnimatedBuilder(
+      animation: appSettings,
+      builder: (context, _) {
+        return MaterialApp(
+          title: 'Fluttair',
+          theme: ThemeData(
+            colorScheme: ColorScheme.fromSeed(seedColor: Colors.blueAccent),
+            useMaterial3: true,
+          ),
+          darkTheme: ThemeData(
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: Colors.blueAccent,
+              brightness: Brightness.dark,
+            ),
+            useMaterial3: true,
+          ),
+          themeMode: appSettings.themeMode,
+          home: const HomePage(),
+        );
+      },
     );
   }
 }
@@ -52,6 +74,8 @@ class _HomePageState extends State<HomePage> {
   final _mapController = MapController();
   final _airfieldFilterController = TextEditingController();
   final Location _location = Location();
+  final WeatherService _weatherService = WeatherService();
+  final NotamService _notamService = NotamService();
   StreamSubscription<LocationData>? _locationSubscription;
   Timer? _mapViewSaveDebounce;
   String _selectedCountryCode = 'ALL';
@@ -115,7 +139,7 @@ class _HomePageState extends State<HomePage> {
 
     await _location.changeSettings(
       accuracy: LocationAccuracy.navigation,
-      interval: 1000,
+      interval: appSettings.gpsRefreshRate * 1000,
       distanceFilter: 1,
     );
     return true;
@@ -214,7 +238,9 @@ class _HomePageState extends State<HomePage> {
     final showNavaids = prefs.getBool('show_navaids') ?? true;
     final showAirspace = prefs.getBool('show_airspace') ?? true;
     final gpsTracking = prefs.getBool('gps_tracking') ?? false;
-    final selectedCountry = prefs.getString('selected_country_code') ?? 'ALL';
+    final selectedCountry =
+        prefs.getString('selected_country_code') ??
+        appSettings.defaultMapCountry;
     final savedLatitude = prefs.getDouble('map_center_latitude');
     final savedLongitude = prefs.getDouble('map_center_longitude');
     final savedZoom = prefs.getDouble('map_zoom');
@@ -411,7 +437,14 @@ class _HomePageState extends State<HomePage> {
         final data = snapshot.data!;
         final visibleAirports = data.airportsFor(_selectedCountryCode);
         final visibleNavaids = data.navaidsFor(_selectedCountryCode);
-        final visibleAirspaces = data.airspacesFor(_selectedCountryCode);
+        final visibleAirspaces = data
+            .airspacesFor(_selectedCountryCode)
+            .where(
+              (airspace) =>
+                  airspace.floorFeet == null ||
+                  airspace.floorFeet! < appSettings.airspaceCeilingFeet,
+            )
+            .toList();
         final filteredAirports = _filterAirports(visibleAirports);
         final civilAirports = filteredAirports
             .where((airport) => airport.type == 'AF_CIVIL')
@@ -431,12 +464,10 @@ class _HomePageState extends State<HomePage> {
           appBar: AppBar(
             title: Text('Fluttair • AIRAC ${data.airac}'),
             actions: [
-              Builder(
-                builder: (context) => IconButton(
-                  tooltip: 'Settings',
-                  icon: const Icon(Icons.settings),
-                  onPressed: () => Scaffold.of(context).openDrawer(),
-                ),
+              IconButton(
+                tooltip: 'Settings',
+                icon: const Icon(Icons.settings),
+                onPressed: () => _openSettings(data),
               ),
               IconButton(
                 tooltip: 'Update OpenFlightMaps AIRAC data',
@@ -598,19 +629,19 @@ class _HomePageState extends State<HomePage> {
                     leading: const Icon(Icons.local_airport),
                     title: const Text('Civil airfields'),
                     subtitle: Text('${civilAirports.length} AF_CIVIL'),
-                    children: _airportSubmenuItems(civilAirports),
+                    children: _airportSubmenuItems(civilAirports, data),
                   ),
                   ExpansionTile(
                     leading: const Icon(Icons.airplanemode_active),
                     title: const Text('Heliports'),
                     subtitle: Text('${heliports.length} HELI_CIVIL'),
-                    children: _airportSubmenuItems(heliports),
+                    children: _airportSubmenuItems(heliports, data),
                   ),
                   ExpansionTile(
                     leading: const Icon(Icons.public),
                     title: const Text('Others'),
                     subtitle: Text('${otherAirports.length} other aerodromes'),
-                    children: _airportSubmenuItems(otherAirports),
+                    children: _airportSubmenuItems(otherAirports, data),
                   ),
                 ],
               ),
@@ -657,7 +688,9 @@ class _HomePageState extends State<HomePage> {
                     ),
                   if (_showAirports)
                     MarkerLayer(
-                      markers: visibleAirports.map(_airportMarker).toList(),
+                      markers: visibleAirports
+                          .map((airport) => _airportMarker(airport, data))
+                          .toList(),
                     ),
                   if (_currentGpsPosition != null)
                     MarkerLayer(markers: [_gpsMarker(_currentGpsPosition!)]),
@@ -745,22 +778,29 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Marker _airportMarker(Airport airport) {
+  Marker _airportMarker(Airport airport, AppData data) {
     return Marker(
       point: airport.position,
       width: 36,
       height: 36,
-      child: Tooltip(
-        message: '${airport.icao} ${airport.name}',
-        child: const Icon(Icons.local_airport, color: Colors.indigo, size: 28),
+      child: GestureDetector(
+        onTap: () => _showAirportDetail(airport, data),
+        child: Tooltip(
+          message: '${airport.icao} ${airport.name}',
+          child: const Icon(
+            Icons.local_airport,
+            color: Colors.indigo,
+            size: 28,
+          ),
+        ),
       ),
     );
   }
 
-  List<Widget> _airportSubmenuItems(List<Airport> airports) {
+  List<Widget> _airportSubmenuItems(List<Airport> airports, AppData data) {
     const limit = 100;
     return [
-      ...airports.take(limit).map(_airportDrawerTile),
+      ...airports.take(limit).map((airport) => _airportDrawerTile(airport, data)),
       if (airports.length > limit)
         ListTile(
           dense: true,
@@ -772,14 +812,15 @@ class _HomePageState extends State<HomePage> {
     ];
   }
 
-  Widget _airportDrawerTile(Airport airport) {
+  Widget _airportDrawerTile(Airport airport, AppData data) {
     return ListTile(
       dense: true,
       title: Text('${airport.icao}  ${airport.name}'),
       subtitle: Text(airport.type),
+      trailing: const Icon(Icons.info_outline, size: 18),
       onTap: () {
         Navigator.pop(context);
-        _moveMap(airport.position, 10);
+        _showAirportDetail(airport, data);
       },
     );
   }
@@ -823,6 +864,59 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Future<void> _openSettings(AppData data) async {
+    final options = <MapCountryOption>[
+      const MapCountryOption('ALL', 'All countries'),
+      for (final country in data.countries)
+        MapCountryOption(country.code, '${country.code} - ${country.name}'),
+    ];
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (context) => SettingsPage(
+          settings: appSettings,
+          mapOptions: options,
+          weatherService: _weatherService,
+          notamService: _notamService,
+          onClearFlightData: () async {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.remove('map_center_latitude');
+            await prefs.remove('map_center_longitude');
+            await prefs.remove('map_zoom');
+            await prefs.remove('selected_country_code');
+          },
+        ),
+      ),
+    );
+    // Settings may have changed units, refresh rate, or the airspace filter.
+    if (mounted) setState(() {});
+  }
+
+  void _showAirportDetail(Airport airport, AppData data) {
+    final country = data.countries.firstWhere(
+      (c) => c.code == airport.countryCode,
+      orElse: () => Country(id: -1, code: airport.countryCode, name: ''),
+    );
+    final slug = flybriefSlugFor(
+      icaoRegion: airport.countryCode,
+      countryName: country.name,
+    );
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => _AirportDetailSheet(
+        airport: airport,
+        countrySlug: slug,
+        weatherService: _weatherService,
+        notamService: _notamService,
+        onCenter: () {
+          Navigator.pop(context);
+          _moveMap(airport.position, 10);
+        },
       ),
     );
   }
@@ -988,6 +1082,8 @@ class _TelemetryPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final useFeet = appSettings.useFeet;
+    final useKnots = appSettings.useKnots;
     return Card(
       color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.92),
       child: Padding(
@@ -998,13 +1094,13 @@ class _TelemetryPanel extends StatelessWidget {
           children: [
             _TelemetryValue(
               label: 'ALT',
-              value: _metersToFeet(location.altitude),
-              suffix: 'ft',
+              value: _altitude(location.altitude, useFeet),
+              suffix: useFeet ? 'ft' : 'm',
             ),
             _TelemetryValue(
               label: 'GS',
-              value: _metersPerSecondToKnots(location.speed),
-              suffix: 'kt',
+              value: _speed(location.speed, useKnots),
+              suffix: useKnots ? 'kt' : 'km/h',
             ),
             _TelemetryValue(
               label: 'HDG',
@@ -1035,13 +1131,19 @@ class _TelemetryPanel extends StatelessWidget {
     );
   }
 
-  static String _metersToFeet(double? meters) =>
-      meters == null ? '---' : (meters * 3.28084).round().toString();
+  static String _altitude(double? meters, bool useFeet) {
+    if (meters == null) return '---';
+    return useFeet
+        ? (meters * 3.28084).round().toString()
+        : meters.round().toString();
+  }
 
-  static String _metersPerSecondToKnots(double? metersPerSecond) =>
-      metersPerSecond == null
-      ? '---'
-      : (metersPerSecond * 1.94384).round().toString();
+  static String _speed(double? metersPerSecond, bool useKnots) {
+    if (metersPerSecond == null) return '---';
+    return useKnots
+        ? (metersPerSecond * 1.94384).round().toString()
+        : (metersPerSecond * 3.6).round().toString();
+  }
 
   static String _degrees(double? degrees) =>
       degrees == null ? '---' : degrees.round().toString().padLeft(3, '0');
@@ -1161,12 +1263,14 @@ class Airspace {
   final String name;
   final String category;
   final List<LatLng> points;
+  final double? floorFeet;
 
   Airspace({
     required this.countryCode,
     required this.name,
     required this.category,
     required this.points,
+    required this.floorFeet,
   });
 
   Color get color {
@@ -1209,6 +1313,419 @@ class Airspace {
       name: (map['name'] ?? '').toString(),
       category: (map['category'] ?? '').toString(),
       points: points,
+      floorFeet: _limitToFeet(map['floor'], map['floorUnit']),
+    );
+  }
+
+  /// Converts an airspace floor value + unit to feet. FL is x100; metres are
+  /// converted; feet pass through. Returns null when unparseable.
+  static double? _limitToFeet(Object? value, Object? unit) {
+    final raw = value?.toString().trim() ?? '';
+    if (raw.isEmpty) return null;
+    final number = double.tryParse(raw);
+    if (number == null) return null;
+    switch ((unit ?? '').toString().toUpperCase()) {
+      case 'FL':
+        return number * 100.0;
+      case 'M':
+      case 'MTR':
+      case 'METER':
+        return number * 3.28084;
+      default:
+        return number; // FT or unknown → treat as feet
+    }
+  }
+}
+
+/// Bottom sheet showing METAR/TAF (notac.aero) and NOTAMs/obstacles
+/// (flybrief.app) for a single airport. Loads cached data immediately and
+/// fetches fresh data on demand.
+class _AirportDetailSheet extends StatefulWidget {
+  final Airport airport;
+  final String? countrySlug;
+  final WeatherService weatherService;
+  final NotamService notamService;
+  final VoidCallback onCenter;
+
+  const _AirportDetailSheet({
+    required this.airport,
+    required this.countrySlug,
+    required this.weatherService,
+    required this.notamService,
+    required this.onCenter,
+  });
+
+  @override
+  State<_AirportDetailSheet> createState() => _AirportDetailSheetState();
+}
+
+class _AirportDetailSheetState extends State<_AirportDetailSheet> {
+  AirportWeather? _weather;
+  String? _weatherError;
+  bool _weatherLoading = false;
+
+  CountryBriefing? _briefing;
+  String? _notamError;
+  bool _notamLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCached();
+  }
+
+  Future<void> _loadCached() async {
+    final weather = await widget.weatherService.cached(widget.airport.icao);
+    CountryBriefing? briefing;
+    if (widget.countrySlug != null) {
+      briefing = await widget.notamService.cached(widget.countrySlug!);
+    }
+    if (!mounted) return;
+    setState(() {
+      _weather = weather;
+      _briefing = briefing;
+    });
+    // Auto-fetch on first open if nothing is cached yet.
+    if (weather == null) _refreshWeather();
+    if (briefing == null && widget.countrySlug != null) _refreshNotams();
+  }
+
+  Future<void> _refreshWeather() async {
+    setState(() {
+      _weatherLoading = true;
+      _weatherError = null;
+    });
+    try {
+      final weather = await widget.weatherService.fetch(
+        widget.airport.icao,
+        appSettings.notacToken,
+      );
+      if (!mounted) return;
+      setState(() => _weather = weather);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _weatherError = error.toString());
+    } finally {
+      if (mounted) setState(() => _weatherLoading = false);
+    }
+  }
+
+  Future<void> _refreshNotams() async {
+    if (widget.countrySlug == null) return;
+    setState(() {
+      _notamLoading = true;
+      _notamError = null;
+    });
+    try {
+      final briefing = await widget.notamService.fetch(widget.countrySlug!);
+      if (!mounted) return;
+      setState(() => _briefing = briefing);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _notamError = error.toString());
+    } finally {
+      if (mounted) setState(() => _notamLoading = false);
+    }
+  }
+
+  List<NotamItem> get _airportNotams {
+    final briefing = _briefing;
+    if (briefing == null) return const [];
+    final matches = briefing.notams
+        .where((n) => n.matchesIcao(widget.airport.icao))
+        .toList();
+    matches.sort((a, b) {
+      if (a.highPriority != b.highPriority) return a.highPriority ? -1 : 1;
+      return 0;
+    });
+    return matches;
+  }
+
+  /// NOTAMs for the country/FIR that are NOT specific to this airport. flybrief
+  /// files most NOTAMs against the FIR code, so these still matter for a flight.
+  List<NotamItem> get _countryNotams {
+    final briefing = _briefing;
+    if (briefing == null) return const [];
+    final specific = _airportNotams.map((n) => n.id).toSet();
+    final rest = briefing.notams
+        .where((n) => n.active && !specific.contains(n.id))
+        .toList();
+    rest.sort((a, b) {
+      if (a.highPriority != b.highPriority) return a.highPriority ? -1 : 1;
+      return 0;
+    });
+    return rest;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final airport = widget.airport;
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.7,
+      minChildSize: 0.4,
+      maxChildSize: 0.95,
+      builder: (context, controller) {
+        return ListView(
+          controller: controller,
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${airport.icao}  ${airport.name}',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      Text(
+                        airport.type,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Center on map',
+                  icon: const Icon(Icons.my_location),
+                  onPressed: widget.onCenter,
+                ),
+              ],
+            ),
+            const Divider(),
+            _weatherSection(context),
+            const SizedBox(height: 12),
+            _notamSection(context),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _sectionHeader(String title, {VoidCallback? onRefresh, bool busy = false}) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+        if (busy)
+          const SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        else if (onRefresh != null)
+          IconButton(
+            tooltip: 'Refresh',
+            icon: const Icon(Icons.refresh),
+            onPressed: onRefresh,
+          ),
+      ],
+    );
+  }
+
+  Widget _weatherSection(BuildContext context) {
+    final weather = _weather;
+    final metar = weather?.metar;
+    final taf = weather?.taf;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionHeader(
+          'Weather',
+          busy: _weatherLoading,
+          onRefresh: _weatherLoading ? null : _refreshWeather,
+        ),
+        if (_weatherError != null)
+          _errorText(_weatherError!)
+        else if (metar == null && taf == null && !_weatherLoading)
+          const Text('No weather available for this station.')
+        else ...[
+          if (metar != null) ...[
+            Row(
+              children: [
+                _flightCategoryChip(metar.flightCategory),
+                const SizedBox(width: 8),
+                if (metar.ageMinutes != null)
+                  Text(
+                    '${metar.ageMinutes} min old',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            _monospace(metar.raw),
+          ],
+          if (taf != null) ...[
+            const SizedBox(height: 8),
+            Text('TAF', style: Theme.of(context).textTheme.labelLarge),
+            const SizedBox(height: 4),
+            _monospace(taf.raw),
+          ],
+        ],
+      ],
+    );
+  }
+
+  Widget _notamSection(BuildContext context) {
+    if (widget.countrySlug == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _sectionHeader('NOTAMs & obstacles'),
+          const Text(
+            'No flybrief.app coverage for this country.',
+          ),
+        ],
+      );
+    }
+    final notams = _airportNotams;
+    final countryNotams = _countryNotams;
+    final obstacles = _briefing?.obstacles ?? const <ObstacleItem>[];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionHeader(
+          'NOTAMs',
+          busy: _notamLoading,
+          onRefresh: _notamLoading ? null : _refreshNotams,
+        ),
+        if (_notamError != null)
+          _errorText(_notamError!)
+        else if (notams.isEmpty && countryNotams.isEmpty && !_notamLoading)
+          Text('No active NOTAMs for ${widget.airport.icao}.')
+        else ...[
+          if (notams.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 2),
+              child: Text(
+                '${widget.airport.icao} specific',
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
+            ),
+            ...notams.map(_notamCard),
+          ],
+          if (countryNotams.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.only(top: 8, bottom: 2),
+              child: Text(
+                'Country / FIR-wide (${countryNotams.length})',
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
+            ),
+            ...countryNotams.map(_notamCard),
+          ],
+        ],
+        const SizedBox(height: 12),
+        Text(
+          'Obstacles (country-wide): ${obstacles.length}',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+
+  Widget _notamCard(NotamItem notam) {
+    final limits = [
+      if (notam.lowerLimit.isNotEmpty) notam.lowerLimit,
+      if (notam.upperLimit.isNotEmpty) notam.upperLimit,
+    ].join(' – ');
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      child: Padding(
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                if (notam.highPriority)
+                  const Padding(
+                    padding: EdgeInsets.only(right: 6),
+                    child: Icon(Icons.priority_high, size: 16, color: Colors.red),
+                  ),
+                Expanded(
+                  child: Text(
+                    notam.id,
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+                if (limits.isNotEmpty)
+                  Text(
+                    limits,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(notam.text),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _flightCategoryChip(String? category) {
+    final cat = (category ?? '').toUpperCase();
+    Color color;
+    switch (cat) {
+      case 'VFR':
+        color = Colors.green;
+        break;
+      case 'MVFR':
+        color = Colors.blue;
+        break;
+      case 'IFR':
+        color = Colors.red;
+        break;
+      case 'LIFR':
+        color = Colors.purple;
+        break;
+      default:
+        color = Colors.grey;
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        cat.isEmpty ? 'N/A' : cat,
+        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+      ),
+    );
+  }
+
+  Widget _monospace(String text) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: SelectableText(
+        text,
+        style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+      ),
+    );
+  }
+
+  Widget _errorText(String message) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Text(
+        message,
+        style: TextStyle(color: Theme.of(context).colorScheme.error),
+      ),
     );
   }
 }
