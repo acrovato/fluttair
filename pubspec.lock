@@ -355,10 +355,9 @@ packages:
   location:
     dependency: "direct main"
     description:
-      name: location
-      sha256: "4cc204cc1ea237ac608d2d621ddeed40d7f62564693126420c5ebe6d1fa8c5ea"
-      url: "https://pub.dev"
-    source: hosted
+      path: "third_party/location"
+      relative: true
+    source: path
     version: "10.0.2"
   location_platform_interface:
     dependency: transitive

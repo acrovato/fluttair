@@ -23,7 +23,8 @@ dependencies:
   flutter_map_mbtiles: ^1.0.4
   mbtiles: ^0.4.2
   latlong2: ^0.9.1
-  location: ^10.0.2
+  location:
+    path: third_party/location
   wakelock_plus: ^1.7.0
   flutter_local_notifications: ^22.3.0
   community_charts_flutter: ^1.0.4

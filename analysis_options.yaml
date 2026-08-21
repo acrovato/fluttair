@@ -4,6 +4,7 @@ analyzer:
   exclude:
     - build/**
     - android/**
+    - third_party/**
     - ios/**
     - web/**
     - windows/**
