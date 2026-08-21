@@ -202,6 +202,10 @@ class _HomePageState extends State<HomePage> {
     final prefs = await SharedPreferences.getInstance();
     final automaticUpdates = prefs.getBool('automatic_ofm_updates') ?? false;
     final keepScreenOn = prefs.getBool('keep_screen_on') ?? false;
+    final showAirports = prefs.getBool('show_airports') ?? true;
+    final showNavaids = prefs.getBool('show_navaids') ?? true;
+    final showAirspace = prefs.getBool('show_airspace') ?? true;
+    final gpsTracking = prefs.getBool('gps_tracking') ?? false;
     final selectedCountry = prefs.getString('selected_country_code') ?? 'ALL';
     final savedLatitude = prefs.getDouble('map_center_latitude');
     final savedLongitude = prefs.getDouble('map_center_longitude');
@@ -216,10 +220,17 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _automaticUpdates = automaticUpdates;
       _keepScreenOn = keepScreenOn;
+      _showAirports = showAirports;
+      _showNavaids = showNavaids;
+      _showAirspace = showAirspace;
+      _gpsTracking = gpsTracking;
       _selectedCountryCode = selectedCountry;
     });
     if (automaticUpdates) {
       unawaited(_runMapUpdate(manual: false));
+    }
+    if (gpsTracking) {
+      unawaited(_startGpsTracking());
     }
   }
 
@@ -239,6 +250,42 @@ class _HomePageState extends State<HomePage> {
     await WakelockPlus.toggle(enable: enabled);
     if (!mounted) return;
     setState(() => _keepScreenOn = enabled);
+  }
+
+  Future<void> _setShowAirports(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('show_airports', enabled);
+    if (!mounted) return;
+    setState(() => _showAirports = enabled);
+  }
+
+  Future<void> _setShowNavaids(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('show_navaids', enabled);
+    if (!mounted) return;
+    setState(() => _showNavaids = enabled);
+  }
+
+  Future<void> _setShowAirspace(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('show_airspace', enabled);
+    if (!mounted) return;
+    setState(() => _showAirspace = enabled);
+  }
+
+  Future<void> _setGpsTracking(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('gps_tracking', enabled);
+    if (enabled) {
+      await _fetchAndFocusGps();
+    } else {
+      await _locationSubscription?.cancel();
+      if (!mounted) return;
+      setState(() {
+        _locationSubscription = null;
+        _gpsTracking = false;
+      });
+    }
   }
 
   Future<void> _runMapUpdate({required bool manual}) async {
@@ -465,17 +512,17 @@ class _HomePageState extends State<HomePage> {
                   SwitchListTile(
                     title: const Text('Airports'),
                     value: _showAirports,
-                    onChanged: (value) => setState(() => _showAirports = value),
+                    onChanged: _setShowAirports,
                   ),
                   SwitchListTile(
                     title: const Text('Navaids'),
                     value: _showNavaids,
-                    onChanged: (value) => setState(() => _showNavaids = value),
+                    onChanged: _setShowNavaids,
                   ),
                   SwitchListTile(
                     title: const Text('Airspaces'),
                     value: _showAirspace,
-                    onChanged: (value) => setState(() => _showAirspace = value),
+                    onChanged: _setShowAirspace,
                   ),
                   SwitchListTile(
                     title: const Text('GPS tracking'),
@@ -485,17 +532,7 @@ class _HomePageState extends State<HomePage> {
                           : 'Yellow plane stays focused as GPS changes',
                     ),
                     value: _gpsTracking,
-                    onChanged: (value) async {
-                      if (value) {
-                        await _fetchAndFocusGps();
-                      } else {
-                        await _locationSubscription?.cancel();
-                        setState(() {
-                          _locationSubscription = null;
-                          _gpsTracking = false;
-                        });
-                      }
-                    },
+                    onChanged: _setGpsTracking,
                   ),
                   SwitchListTile(
                     title: const Text('Keep screen on'),
