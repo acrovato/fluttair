@@ -80,6 +80,7 @@ class _HomePageState extends State<HomePage> {
   final NotamService _notamService = NotamService();
   final FlightRecorder _flightRecorder = FlightRecorder();
   List<LatLng> _activeTrack = const [];
+  Timer? _recordingTicker;
   StreamSubscription<LocationData>? _locationSubscription;
   Timer? _mapViewSaveDebounce;
   String _selectedCountryCode = 'ALL';
@@ -119,6 +120,7 @@ class _HomePageState extends State<HomePage> {
     _mapViewSaveDebounce?.cancel();
     _airfieldFilterController.dispose();
     _locationSubscription?.cancel();
+    _recordingTicker?.cancel();
     // Persist an in-progress recording so it isn't lost when the app closes.
     if (_flightRecorder.isRecording) {
       unawaited(_flightRecorder.stop());
@@ -204,16 +206,18 @@ class _HomePageState extends State<HomePage> {
     final position = LatLng(latitude, longitude);
     if (!mounted) return;
     if (_flightRecorder.isRecording) {
-      _flightRecorder.addPoint(
+      final kept = _flightRecorder.addPoint(
         latitude: latitude,
         longitude: longitude,
         altitudeMeters: location.altitude,
         speedMps: location.speed,
         time: DateTime.now(),
       );
-      _activeTrack = _flightRecorder.active!.track
-          .map((point) => point.latLng)
-          .toList();
+      if (kept) {
+        _activeTrack = _flightRecorder.active!.track
+            .map((point) => point.latLng)
+            .toList();
+      }
     }
     setState(() {
       _currentGpsPosition = position;
@@ -924,11 +928,60 @@ class _HomePageState extends State<HomePage> {
                   bottom: 12,
                   child: _TelemetryPanel(location: _currentGpsData!),
                 ),
+              if (_flightRecorder.isRecording)
+                Positioned(
+                  top: selectedMapPath == null ? 72 : 12,
+                  left: 0,
+                  right: 0,
+                  child: Center(
+                    child: Card(
+                      color: Colors.red.shade700,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.fiber_manual_record,
+                              color: Colors.white,
+                              size: 16,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'REC  '
+                              '${_flightRecorder.active!.distanceNm.toStringAsFixed(1)} nm  ·  '
+                              '${_formatRecordingDuration(_flightRecorder.active!.liveDuration)}  ·  '
+                              '${_flightRecorder.activePointCount} pts',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
         );
       },
     );
+  }
+
+  /// Formats an elapsed recording duration as H:MM:SS or M:SS.
+  static String _formatRecordingDuration(Duration d) {
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60);
+    final s = d.inSeconds.remainder(60);
+    String two(int v) => v.toString().padLeft(2, '0');
+    if (h > 0) return '$h:${two(m)}:${two(s)}';
+    return '$m:${two(s)}';
   }
 
   Marker _airportMarker(Airport airport, AppData data) {
@@ -1167,6 +1220,8 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _toggleRecording() async {
     if (_flightRecorder.isRecording) {
+      _recordingTicker?.cancel();
+      _recordingTicker = null;
       final saved = await _flightRecorder.stop();
       if (!mounted) return;
       setState(() => _activeTrack = const []);
@@ -1186,6 +1241,10 @@ class _HomePageState extends State<HomePage> {
         await _fetchAndFocusGps();
       }
       _flightRecorder.start();
+      // Refresh the live readout once a second even between GPS fixes.
+      _recordingTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted && _flightRecorder.isRecording) setState(() {});
+      });
       if (!mounted) return;
       setState(() => _activeTrack = const []);
       ScaffoldMessenger.of(context).showSnackBar(

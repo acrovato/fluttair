@@ -80,6 +80,13 @@ class FlightRecording {
     return track.last.time.difference(track.first.time);
   }
 
+  /// Elapsed time for a live readout: wall-clock since start while recording,
+  /// otherwise the final track duration.
+  Duration get liveDuration {
+    if (endedAt == null) return DateTime.now().difference(startedAt);
+    return duration;
+  }
+
   double? get maxAltitudeMeters {
     final alts = track
         .map((t) => t.altitudeMeters)
@@ -162,6 +169,13 @@ class FlightRecording {
 class FlightRecorder {
   static const _dirName = 'flights';
 
+  /// Minimum great-circle distance (metres) a new fix must be from the last
+  /// recorded point to be kept. Filters out GPS jitter while stationary and
+  /// keeps saved tracks clean on real flights.
+  static const double minPointDistanceMeters = 15;
+
+  static const Distance _distance = Distance();
+
   FlightRecording? _active;
 
   bool get isRecording => _active != null;
@@ -189,8 +203,11 @@ class FlightRecorder {
     return _active!;
   }
 
-  /// Appends a GPS fix to the active recording (no-op if not recording).
-  void addPoint({
+  /// Appends a GPS fix to the active recording, applying a minimum-distance
+  /// filter so near-duplicate fixes are dropped. Returns true if the point was
+  /// kept (so callers can refresh the drawn track), false if filtered or not
+  /// recording.
+  bool addPoint({
     required double latitude,
     required double longitude,
     double? altitudeMeters,
@@ -198,7 +215,16 @@ class FlightRecorder {
     DateTime? time,
   }) {
     final active = _active;
-    if (active == null) return;
+    if (active == null) return false;
+    if (active.track.isNotEmpty) {
+      final last = active.track.last;
+      final meters = _distance.as(
+        LengthUnit.Meter,
+        last.latLng,
+        LatLng(latitude, longitude),
+      );
+      if (meters < minPointDistanceMeters) return false;
+    }
     active.track.add(
       TrackPoint(
         latitude: latitude,
@@ -208,6 +234,7 @@ class FlightRecorder {
         time: (time ?? DateTime.now()).toUtc(),
       ),
     );
+    return true;
   }
 
   /// Stops recording, persists the track to disk, and returns it. Recordings
