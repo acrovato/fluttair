@@ -197,11 +197,15 @@ class AirportWeather {
   final TafReport? taf;
   final DateTime fetchedAt;
 
+  /// Where the data came from: 'notac.aero' or 'aviationweather.gov'.
+  final String source;
+
   AirportWeather({
     required this.icao,
     required this.metar,
     required this.taf,
     required this.fetchedAt,
+    required this.source,
   });
 
   Map<String, dynamic> toJson() => {
@@ -209,6 +213,7 @@ class AirportWeather {
     'metar': metar?.toJson(),
     'taf': taf?.toJson(),
     'fetched_at': fetchedAt.toIso8601String(),
+    'source': source,
   };
 
   factory AirportWeather.fromJson(Map<String, dynamic> j) => AirportWeather(
@@ -221,6 +226,7 @@ class AirportWeather {
         : TafReport.fromJson(Map<String, dynamic>.from(j['taf'])),
     fetchedAt:
         DateTime.tryParse((j['fetched_at'] ?? '').toString()) ?? DateTime.now(),
+    source: (j['source'] ?? 'notac.aero').toString(),
   );
 }
 
@@ -231,9 +237,14 @@ class WeatherException implements Exception {
   String toString() => message;
 }
 
-/// Fetches METAR/TAF from notac.aero and caches the latest per station on disk.
+/// Fetches METAR/TAF and caches the latest per station on disk.
+///
+/// Prefers notac.aero when a token is set; otherwise (or if notac fails) falls
+/// back to aviationweather.gov's free, token-less JSON API so weather always
+/// works.
 class WeatherService {
   static const _base = 'https://notac.aero/api/v1';
+  static const _awcBase = 'https://aviationweather.gov/api/data';
   static const _cacheFile = 'data/weather.json';
 
   Future<File> _file() async {
@@ -266,37 +277,29 @@ class WeatherService {
     return null;
   }
 
-  /// Fetches fresh METAR + TAF for [icao] from notac.aero using [token],
-  /// updates the on-disk cache and returns the bundle.
+  /// Fetches fresh METAR + TAF for [icao], updates the cache and returns it.
+  ///
+  /// With a non-empty [token] it tries notac.aero first and falls back to
+  /// aviationweather.gov if that fails; with no token it goes straight to
+  /// aviationweather.gov.
   Future<AirportWeather> fetch(String icao, String token) async {
     final station = icao.toUpperCase();
-    if (token.trim().isEmpty) {
-      throw WeatherException(
-        'No notac.aero token set. Add one under Settings to load weather.',
-      );
+    AirportWeather? bundle;
+
+    if (token.trim().isNotEmpty) {
+      try {
+        bundle = await _fetchFromNotac(station, token.trim());
+      } catch (error) {
+        // Fall back to AWC, but keep the notac error if AWC also fails.
+        try {
+          bundle = await _fetchFromAwc(station);
+        } catch (_) {
+          rethrow;
+        }
+      }
+    } else {
+      bundle = await _fetchFromAwc(station);
     }
-    final headers = {
-      'Authorization': 'Bearer ${token.trim()}',
-      'Accept': 'application/json',
-    };
-
-    final metar = await _fetchOne(
-      '$_base/weather/metar/$station/',
-      headers,
-      (j) => MetarReport.fromJson(j),
-    );
-    final taf = await _fetchOne(
-      '$_base/weather/taf/$station/',
-      headers,
-      (j) => TafReport.fromJson(j),
-    );
-
-    final bundle = AirportWeather(
-      icao: station,
-      metar: metar,
-      taf: taf,
-      fetchedAt: DateTime.now(),
-    );
 
     final cache = await _readCache();
     cache[station] = bundle.toJson();
@@ -304,7 +307,49 @@ class WeatherService {
     return bundle;
   }
 
-  Future<T?> _fetchOne<T>(
+  Future<AirportWeather> _fetchFromNotac(String station, String token) async {
+    final headers = {
+      'Authorization': 'Bearer $token',
+      'Accept': 'application/json',
+    };
+    final metar = await _fetchNotacOne(
+      '$_base/weather/metar/$station/',
+      headers,
+      (j) => MetarReport.fromJson(j),
+    );
+    final taf = await _fetchNotacOne(
+      '$_base/weather/taf/$station/',
+      headers,
+      (j) => TafReport.fromJson(j),
+    );
+    return AirportWeather(
+      icao: station,
+      metar: metar,
+      taf: taf,
+      fetchedAt: DateTime.now(),
+      source: 'notac.aero',
+    );
+  }
+
+  Future<AirportWeather> _fetchFromAwc(String station) async {
+    final metar = await _fetchAwcOne(
+      '$_awcBase/metar?ids=$station&format=json',
+      (j) => MetarReport.fromJson(j),
+    );
+    final taf = await _fetchAwcOne(
+      '$_awcBase/taf?ids=$station&format=json',
+      (j) => TafReport.fromJson(j),
+    );
+    return AirportWeather(
+      icao: station,
+      metar: metar,
+      taf: taf,
+      fetchedAt: DateTime.now(),
+      source: 'aviationweather.gov',
+    );
+  }
+
+  Future<T?> _fetchNotacOne<T>(
     String url,
     Map<String, String> headers,
     T Function(Map<String, dynamic>) parse,
@@ -350,6 +395,32 @@ class WeatherService {
     }
     if (row == null) return null;
     return parse(row);
+  }
+
+  Future<T?> _fetchAwcOne<T>(
+    String url,
+    T Function(Map<String, dynamic>) parse,
+  ) async {
+    http.Response response;
+    try {
+      response = await http
+          .get(Uri.parse(url), headers: {'Accept': 'application/json'})
+          .timeout(const Duration(seconds: 25));
+    } on TimeoutException {
+      throw WeatherException('aviationweather.gov timed out');
+    } on SocketException {
+      throw WeatherException(
+        'Cannot reach aviationweather.gov (offline or blocked)',
+      );
+    }
+    if (response.statusCode != 200) {
+      throw WeatherException('aviationweather.gov error ${response.statusCode}');
+    }
+    final body = response.body.trim();
+    if (body.isEmpty) return null;
+    final decoded = json.decode(body);
+    if (decoded is! List || decoded.isEmpty) return null;
+    return parse(Map<String, dynamic>.from(decoded.first as Map));
   }
 
   Future<void> clear() async {
@@ -599,7 +670,9 @@ class NotamService {
     if (response.statusCode != 200) {
       throw NotamException('flybrief.app error ${response.statusCode}');
     }
-    return response.body;
+    // flybrief serves application/octet-stream with no charset, so decode the
+    // raw bytes as UTF-8 rather than letting http fall back to latin-1.
+    return utf8.decode(response.bodyBytes, allowMalformed: true);
   }
 
   List<NotamItem> _parseNotams(String body) {

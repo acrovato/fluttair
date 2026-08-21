@@ -288,8 +288,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 title: const Text('notac.aero weather token'),
                 subtitle: Text(
                   tokenSet
-                      ? 'Token set — METAR/TAF enabled'
-                      : 'Not set — tap to add a token to enable weather',
+                      ? 'Token set — METAR/TAF from notac.aero'
+                      : 'Optional — without it, weather falls back to '
+                            'aviationweather.gov (no token needed)',
                 ),
                 onTap: _editNotacToken,
               ),

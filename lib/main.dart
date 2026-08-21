@@ -91,10 +91,16 @@ class _HomePageState extends State<HomePage> {
   bool _showAirspace = true;
   bool _showNavaids = true;
   bool _showAirports = true;
+  bool _showObstacles = false;
   bool _automaticUpdates = false;
   bool _updating = false;
   String _airfieldFilter = '';
   String? _updateStatus;
+
+  // Obstacles for the currently selected country (from flybrief.app).
+  List<ObstacleItem> _obstacles = const [];
+  String? _obstacleSlug;
+  bool _loadingObstacles = false;
 
   @override
   void initState() {
@@ -235,6 +241,7 @@ class _HomePageState extends State<HomePage> {
     final automaticUpdates = prefs.getBool('automatic_ofm_updates') ?? false;
     final keepScreenOn = prefs.getBool('keep_screen_on') ?? false;
     final showAirports = prefs.getBool('show_airports') ?? true;
+    final showObstacles = prefs.getBool('show_obstacles') ?? false;
     final showNavaids = prefs.getBool('show_navaids') ?? true;
     final showAirspace = prefs.getBool('show_airspace') ?? true;
     final gpsTracking = prefs.getBool('gps_tracking') ?? false;
@@ -255,11 +262,15 @@ class _HomePageState extends State<HomePage> {
       _automaticUpdates = automaticUpdates;
       _keepScreenOn = keepScreenOn;
       _showAirports = showAirports;
+      _showObstacles = showObstacles;
       _showNavaids = showNavaids;
       _showAirspace = showAirspace;
       _gpsTracking = gpsTracking;
       _selectedCountryCode = selectedCountry;
     });
+    if (showObstacles) {
+      unawaited(_loadObstaclesFor(selectedCountry));
+    }
     if (automaticUpdates) {
       unawaited(_runMapUpdate(manual: false));
     }
@@ -291,6 +302,50 @@ class _HomePageState extends State<HomePage> {
     await prefs.setBool('show_airports', enabled);
     if (!mounted) return;
     setState(() => _showAirports = enabled);
+  }
+
+  Future<void> _setShowObstacles(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('show_obstacles', enabled);
+    if (!mounted) return;
+    setState(() => _showObstacles = enabled);
+    if (enabled) unawaited(_loadObstaclesFor(_selectedCountryCode));
+  }
+
+  /// Loads obstacles for [countryCode] from flybrief.app (cache first, then
+  /// network) so they can be drawn as markers.
+  Future<void> _loadObstaclesFor(String countryCode, {String? countryName}) async {
+    final slug = flybriefSlugFor(
+      icaoRegion: countryCode,
+      countryName: countryName,
+    );
+    if (slug == null) {
+      if (!mounted) return;
+      setState(() {
+        _obstacles = const [];
+        _obstacleSlug = null;
+      });
+      return;
+    }
+    if (slug == _obstacleSlug && _obstacles.isNotEmpty) return;
+    setState(() => _loadingObstacles = true);
+    try {
+      var briefing = await _notamService.cached(slug);
+      briefing ??= await _notamService.fetch(slug);
+      if (!mounted) return;
+      setState(() {
+        _obstacles = briefing!.obstacles;
+        _obstacleSlug = slug;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _obstacles = const [];
+        _obstacleSlug = null;
+      });
+    } finally {
+      if (mounted) setState(() => _loadingObstacles = false);
+    }
   }
 
   Future<void> _setShowNavaids(bool enabled) async {
@@ -548,6 +603,9 @@ class _HomePageState extends State<HomePage> {
                           _selectedCountryCode = value;
                           _selectedMapPath = data.mapPathFor(value);
                         });
+                        if (_showObstacles) {
+                          unawaited(_loadObstaclesFor(value));
+                        }
                         final center = data.centerFor(value);
                         if (center != null) _moveMap(center, 7);
                       },
@@ -571,6 +629,18 @@ class _HomePageState extends State<HomePage> {
                     title: const Text('Airports'),
                     value: _showAirports,
                     onChanged: _setShowAirports,
+                  ),
+                  SwitchListTile(
+                    title: const Text('Obstacles'),
+                    subtitle: Text(
+                      _loadingObstacles
+                          ? 'Loading obstacles...'
+                          : _showObstacles
+                          ? '${_obstacles.length} obstacles (flybrief.app)'
+                          : 'Show towers, masts & turbines (flybrief.app)',
+                    ),
+                    value: _showObstacles,
+                    onChanged: _setShowObstacles,
                   ),
                   SwitchListTile(
                     title: const Text('Navaids'),
@@ -685,6 +755,13 @@ class _HomePageState extends State<HomePage> {
                   if (_showNavaids)
                     MarkerLayer(
                       markers: visibleNavaids.map(_navaidMarker).toList(),
+                    ),
+                  if (_showObstacles)
+                    MarkerLayer(
+                      markers: _obstacles
+                          .where((o) => o.position != null)
+                          .map(_obstacleMarker)
+                          .toList(),
                     ),
                   if (_showAirports)
                     MarkerLayer(
@@ -837,6 +914,92 @@ class _HomePageState extends State<HomePage> {
           color: Colors.deepPurple,
           size: 20,
         ),
+      ),
+    );
+  }
+
+  Marker _obstacleMarker(ObstacleItem obstacle) {
+    return Marker(
+      point: obstacle.position!,
+      width: 30,
+      height: 30,
+      child: GestureDetector(
+        onTap: () => _showObstacleDetail(obstacle),
+        child: Tooltip(
+          message: obstacle.kind.isEmpty ? 'Obstacle' : obstacle.kind,
+          child: const Icon(
+            Icons.warning_amber_rounded,
+            color: Colors.orange,
+            size: 24,
+            shadows: [Shadow(color: Colors.black54, blurRadius: 2)],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showObstacleDetail(ObstacleItem obstacle) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.warning_amber_rounded, color: Colors.orange),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    obstacle.kind.isEmpty ? 'Obstacle' : obstacle.kind,
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+              ],
+            ),
+            const Divider(),
+            if (obstacle.height.isNotEmpty)
+              _obstacleRow(context, 'Height', obstacle.height),
+            if (obstacle.elevation.isNotEmpty)
+              _obstacleRow(context, 'Elevation', obstacle.elevation),
+            if (obstacle.text.isNotEmpty && obstacle.text != obstacle.kind)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(obstacle.text),
+              ),
+            if (obstacle.position != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  '${obstacle.position!.latitude.toStringAsFixed(4)}, '
+                  '${obstacle.position!.longitude.toStringAsFixed(4)}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _obstacleRow(BuildContext context, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 90,
+            child: Text(
+              label,
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+          ),
+          Expanded(child: Text(value)),
+        ],
       ),
     );
   }
@@ -1568,6 +1731,13 @@ class _AirportDetailSheetState extends State<_AirportDetailSheet> {
             Text('TAF', style: Theme.of(context).textTheme.labelLarge),
             const SizedBox(height: 4),
             _monospace(taf.raw),
+          ],
+          if (weather != null && (metar != null || taf != null)) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Source: ${weather.source}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           ],
         ],
       ],
