@@ -65,6 +65,7 @@ class SettingsPage extends StatefulWidget {
   final NotamService notamService;
   final AboutStats aboutStats;
   final Future<void> Function() onClearFlightData;
+  final Future<void> Function()? onClearRecordedFlights;
 
   const SettingsPage({
     super.key,
@@ -74,6 +75,7 @@ class SettingsPage extends StatefulWidget {
     required this.notamService,
     required this.aboutStats,
     required this.onClearFlightData,
+    this.onClearRecordedFlights,
   });
 
   @override
@@ -381,6 +383,17 @@ class _SettingsPageState extends State<SettingsPage> {
                   action: widget.notamService.clear,
                 ),
               ),
+              if (widget.onClearRecordedFlights != null)
+                ListTile(
+                  title: const Text('Clear recorded flights'),
+                  onTap: () => _confirmClear(
+                    type: 'recorded flight',
+                    description:
+                        'This permanently deletes all recorded flight tracks '
+                        'from this device.',
+                    action: widget.onClearRecordedFlights!,
+                  ),
+                ),
 
               _sectionTitle('About'),
               ListTile(

@@ -19,6 +19,8 @@ import 'ofm_update_service.dart';
 import 'app_settings.dart';
 import 'aviation_services.dart';
 import 'settings_page.dart';
+import 'flight_recorder.dart';
+import 'flights_screen.dart';
 
 final AppSettings appSettings = AppSettings();
 
@@ -76,6 +78,8 @@ class _HomePageState extends State<HomePage> {
   final Location _location = Location();
   final WeatherService _weatherService = WeatherService();
   final NotamService _notamService = NotamService();
+  final FlightRecorder _flightRecorder = FlightRecorder();
+  List<LatLng> _activeTrack = const [];
   StreamSubscription<LocationData>? _locationSubscription;
   Timer? _mapViewSaveDebounce;
   String _selectedCountryCode = 'ALL';
@@ -115,6 +119,10 @@ class _HomePageState extends State<HomePage> {
     _mapViewSaveDebounce?.cancel();
     _airfieldFilterController.dispose();
     _locationSubscription?.cancel();
+    // Persist an in-progress recording so it isn't lost when the app closes.
+    if (_flightRecorder.isRecording) {
+      unawaited(_flightRecorder.stop());
+    }
     super.dispose();
   }
 
@@ -195,6 +203,18 @@ class _HomePageState extends State<HomePage> {
     final longitude = location.longitude;
     final position = LatLng(latitude, longitude);
     if (!mounted) return;
+    if (_flightRecorder.isRecording) {
+      _flightRecorder.addPoint(
+        latitude: latitude,
+        longitude: longitude,
+        altitudeMeters: location.altitude,
+        speedMps: location.speed,
+        time: DateTime.now(),
+      );
+      _activeTrack = _flightRecorder.active!.track
+          .map((point) => point.latLng)
+          .toList();
+    }
     setState(() {
       _currentGpsPosition = position;
       _currentGpsData = location;
@@ -563,6 +583,19 @@ class _HomePageState extends State<HomePage> {
                       _openDatabase(data);
                     },
                   ),
+                  ListTile(
+                    leading: const Icon(Icons.timeline),
+                    title: const Text('Recorded flights'),
+                    subtitle: Text(
+                      _flightRecorder.isRecording
+                          ? 'Recording now · ${_flightRecorder.activePointCount} points'
+                          : 'View & export your recorded tracks',
+                    ),
+                    onTap: () {
+                      Navigator.pop(context);
+                      _openFlights(data);
+                    },
+                  ),
                   const Divider(),
                   SwitchListTile(
                     title: const Text('Automatic map updates'),
@@ -783,6 +816,16 @@ class _HomePageState extends State<HomePage> {
                           .map((airport) => _airportMarker(airport, data))
                           .toList(),
                     ),
+                  if (_activeTrack.length >= 2)
+                    PolylineLayer(
+                      polylines: [
+                        Polyline(
+                          points: _activeTrack,
+                          strokeWidth: 4,
+                          color: Colors.red,
+                        ),
+                      ],
+                    ),
                   if (_currentGpsPosition != null)
                     MarkerLayer(markers: [_gpsMarker(_currentGpsPosition!)]),
                   RichAttributionWidget(
@@ -798,6 +841,25 @@ class _HomePageState extends State<HomePage> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    FloatingActionButton.small(
+                      heroTag: 'record',
+                      tooltip: _flightRecorder.isRecording
+                          ? 'Stop recording flight'
+                          : 'Record flight',
+                      backgroundColor: _flightRecorder.isRecording
+                          ? Colors.red
+                          : null,
+                      foregroundColor: _flightRecorder.isRecording
+                          ? Colors.white
+                          : null,
+                      onPressed: _toggleRecording,
+                      child: Icon(
+                        _flightRecorder.isRecording
+                            ? Icons.stop
+                            : Icons.fiber_manual_record,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
                     FloatingActionButton.small(
                       heroTag: 'gps',
                       tooltip: 'Fetch and focus GPS position',
@@ -1059,6 +1121,7 @@ class _HomePageState extends State<HomePage> {
           weatherService: _weatherService,
           notamService: _notamService,
           aboutStats: _aboutStatsFor(data),
+          onClearRecordedFlights: _flightRecorder.clear,
           onClearFlightData: () async {
             final prefs = await SharedPreferences.getInstance();
             await prefs.remove('map_center_latitude');
@@ -1089,6 +1152,46 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
     );
+  }
+
+  Future<void> _openFlights(AppData data) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (context) => FlightsScreen(
+          recorder: _flightRecorder,
+          mapPathResolver: (near) => data.mapPathFor(_selectedCountryCode),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _toggleRecording() async {
+    if (_flightRecorder.isRecording) {
+      final saved = await _flightRecorder.stop();
+      if (!mounted) return;
+      setState(() => _activeTrack = const []);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            saved == null
+                ? 'Recording discarded (not enough track points)'
+                : 'Flight saved: ${saved.distanceNm.toStringAsFixed(1)} nm, '
+                      '${saved.track.length} points',
+          ),
+        ),
+      );
+    } else {
+      // Ensure the GPS stream is running so points come in.
+      if (!_gpsTracking) {
+        await _fetchAndFocusGps();
+      }
+      _flightRecorder.start();
+      if (!mounted) return;
+      setState(() => _activeTrack = const []);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Recording flight...')),
+      );
+    }
   }
 
   void _showAirportDetail(Airport airport, AppData data) {
