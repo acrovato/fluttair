@@ -431,6 +431,13 @@ class _HomePageState extends State<HomePage> {
           appBar: AppBar(
             title: Text('Fluttair • AIRAC ${data.airac}'),
             actions: [
+              Builder(
+                builder: (context) => IconButton(
+                  tooltip: 'Settings',
+                  icon: const Icon(Icons.settings),
+                  onPressed: () => Scaffold.of(context).openDrawer(),
+                ),
+              ),
               IconButton(
                 tooltip: 'Update OpenFlightMaps AIRAC data',
                 icon: _updating
