@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace "eu.kiwi.fluttair"
+    namespace "com.naresh.fluttair"
     compileSdk flutter.compileSdkVersion
     ndkVersion flutter.ndkVersion
 
@@ -15,7 +15,7 @@ android {
     }
 
     defaultConfig {
-        applicationId "eu.kiwi.fluttair"
+        applicationId "com.naresh.fluttair"
         minSdkVersion flutter.minSdkVersion
         targetSdk flutter.targetSdkVersion
         versionCode flutter.versionCode

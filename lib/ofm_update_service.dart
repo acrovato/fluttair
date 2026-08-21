@@ -16,7 +16,7 @@ import 'package:xml/xml.dart' as xml;
 typedef StatusCallback = void Function(String message);
 
 class _DownloadGuard {
-  static const _channel = MethodChannel('eu.kiwi.fluttair/download_service');
+  static const _channel = MethodChannel('com.naresh.fluttair/download_service');
 
   static Future<void> run(String title, Future<void> Function() action) async {
     final wasWakelockEnabled = await WakelockPlus.enabled;

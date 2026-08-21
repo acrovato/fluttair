@@ -1,4 +1,4 @@
-package eu.kiwi.fluttair
+package com.naresh.fluttair
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -18,7 +18,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
-            "eu.kiwi.fluttair/download_service"
+            "com.naresh.fluttair/download_service"
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "start" -> {
