@@ -10,6 +10,52 @@ class MapCountryOption {
   const MapCountryOption(this.code, this.label);
 }
 
+/// Loaded-data statistics shown in the shared About dialog.
+class AboutStats {
+  final int airac;
+  final int countries;
+  final int airports;
+  final int navaids;
+  final int airspaces;
+  final int rasterCharts;
+
+  const AboutStats({
+    required this.airac,
+    required this.countries,
+    required this.airports,
+    required this.navaids,
+    required this.airspaces,
+    required this.rasterCharts,
+  });
+}
+
+/// Single source of truth for the About dialog, shared by the map screen's
+/// info button and the Settings page's About row.
+void showFluttairAbout(BuildContext context, AboutStats stats) {
+  showAboutDialog(
+    context: context,
+    applicationName: 'Fluttair',
+    applicationVersion: '0.1.0',
+    children: [
+      const Text('Fluttair is a free VFR navigation app.'),
+      const SizedBox(height: 12),
+      Text('AIRAC: ${stats.airac}'),
+      Text('Countries: ${stats.countries}'),
+      Text('Airports: ${stats.airports}'),
+      Text('Navaids: ${stats.navaids}'),
+      Text('Airspaces: ${stats.airspaces}'),
+      Text('Downloaded raster charts: ${stats.rasterCharts}'),
+      const SizedBox(height: 12),
+      const Text(
+        'Navigation data: OpenFlightMaps OFMX (bundled).\n'
+        'Weather (METAR/TAF): notac.aero, with aviationweather.gov fallback.\n'
+        'NOTAMs & obstacles: flybrief.app.\n\n'
+        'Raster charts are downloaded on demand per country.',
+      ),
+    ],
+  );
+}
+
 /// Full-screen Settings page laid out to match demo/settings1.png:
 /// General / Map / User data / About, plus a notac.aero weather token field.
 class SettingsPage extends StatefulWidget {
@@ -17,6 +63,7 @@ class SettingsPage extends StatefulWidget {
   final List<MapCountryOption> mapOptions;
   final WeatherService weatherService;
   final NotamService notamService;
+  final AboutStats aboutStats;
   final Future<void> Function() onClearFlightData;
 
   const SettingsPage({
@@ -25,6 +72,7 @@ class SettingsPage extends StatefulWidget {
     required this.mapOptions,
     required this.weatherService,
     required this.notamService,
+    required this.aboutStats,
     required this.onClearFlightData,
   });
 
@@ -337,19 +385,7 @@ class _SettingsPageState extends State<SettingsPage> {
               _sectionTitle('About'),
               ListTile(
                 title: const Text('Fluttair'),
-                onTap: () => showAboutDialog(
-                  context: context,
-                  applicationName: 'Fluttair',
-                  applicationVersion: '0.1.0',
-                  children: const [
-                    Text(
-                      'Fluttair is a free VFR navigation app.\n\n'
-                      'Navigation data: OpenFlightMaps.\n'
-                      'Weather (METAR/TAF): notac.aero.\n'
-                      'NOTAMs & obstacles: flybrief.app.',
-                    ),
-                  ],
-                ),
+                onTap: () => showFluttairAbout(context, widget.aboutStats),
               ),
               const SizedBox(height: 24),
             ],

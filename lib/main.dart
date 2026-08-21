@@ -1044,6 +1044,7 @@ class _HomePageState extends State<HomePage> {
           mapOptions: options,
           weatherService: _weatherService,
           notamService: _notamService,
+          aboutStats: _aboutStatsFor(data),
           onClearFlightData: () async {
             final prefs = await SharedPreferences.getInstance();
             await prefs.remove('map_center_latitude');
@@ -1084,24 +1085,17 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  AboutStats _aboutStatsFor(AppData data) => AboutStats(
+    airac: data.airac,
+    countries: data.countries.length,
+    airports: data.airports.length,
+    navaids: data.navaids.length,
+    airspaces: data.airspaces.length,
+    rasterCharts: data.mapPathByCountry.length,
+  );
+
   void _showSummary(BuildContext context, AppData data) {
-    showAboutDialog(
-      context: context,
-      applicationName: 'Fluttair',
-      applicationVersion: '0.1.0',
-      children: [
-        Text('AIRAC: ${data.airac}'),
-        Text('Countries: ${data.countries.length}'),
-        Text('Airports: ${data.airports.length}'),
-        Text('Navaids: ${data.navaids.length}'),
-        Text('Airspaces: ${data.airspaces.length}'),
-        Text('Downloaded raster charts: ${data.mapPathByCountry.length}'),
-        const SizedBox(height: 12),
-        const Text(
-          'Bundled data: OpenFlightMaps OFMX navigation data. Raster charts are downloaded on demand per country.',
-        ),
-      ],
-    );
+    showFluttairAbout(context, _aboutStatsFor(data));
   }
 }
 
