@@ -216,7 +216,6 @@ class OfmUpdateService {
       p.join(root.path, 'maps', 'ofm_${countryCode.toLowerCase()}.mbtiles'),
     );
     await target.parent.create(recursive: true);
-    final tmp = File('${target.path}.tmp');
 
     onStatus?.call('Discovering latest $countryCode raster chart...');
     Object? lastError;
@@ -240,9 +239,11 @@ class OfmUpdateService {
           onStatus?.call(
             'Downloading $countryCode AIRAC $airac raster chart...',
           );
-          await _downloadToFile(url, tmp, timeout: const Duration(minutes: 20));
-          if (await target.exists()) await target.delete();
-          await tmp.rename(target.path);
+          await _downloadToFile(
+            url,
+            target,
+            timeout: const Duration(minutes: 20),
+          );
           return RasterChartDownloadResult(
             countryCode: countryCode,
             airac: airac,

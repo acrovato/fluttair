@@ -171,11 +171,13 @@ class _HomePageState extends State<HomePage> {
     final prefs = await SharedPreferences.getInstance();
     final automaticUpdates = prefs.getBool('automatic_ofm_updates') ?? false;
     final keepScreenOn = prefs.getBool('keep_screen_on') ?? false;
+    final selectedCountry = prefs.getString('selected_country_code') ?? 'ALL';
     await WakelockPlus.toggle(enable: keepScreenOn);
     if (!mounted) return;
     setState(() {
       _automaticUpdates = automaticUpdates;
       _keepScreenOn = keepScreenOn;
+      _selectedCountryCode = selectedCountry;
     });
     if (automaticUpdates) {
       unawaited(_runMapUpdate(manual: false));
@@ -376,6 +378,7 @@ class _HomePageState extends State<HomePage> {
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: DropdownButtonFormField<String>(
+                      key: ValueKey(_selectedCountryCode),
                       initialValue: _selectedCountryCode,
                       decoration: const InputDecoration(labelText: 'Country'),
                       items: [
@@ -395,6 +398,8 @@ class _HomePageState extends State<HomePage> {
                       ],
                       onChanged: (value) async {
                         if (value == null) return;
+                        final prefs = await SharedPreferences.getInstance();
+                        await prefs.setString('selected_country_code', value);
                         setState(() {
                           _selectedCountryCode = value;
                           _selectedMapPath = data.mapPathFor(value);
