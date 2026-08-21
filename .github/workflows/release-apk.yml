@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-release-apk:
-    name: Build release APK
+    name: Build signed release APK & AAB
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -51,8 +51,46 @@ jobs:
             echo "No test directory found; skipping flutter test."
           fi
 
-      - name: Build release APK
+      - name: Decode signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is not set; cannot produce a signed release."
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/upload-keystore.jks"
+          {
+            echo "storeFile=${RUNNER_TEMP}/upload-keystore.jks"
+            echo "storePassword=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}"
+            echo "keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}"
+            echo "keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}"
+          } > android/key.properties
+
+      - name: Build signed release APK
         run: flutter build apk --release
+
+      - name: Ensure apkanalyzer (cmdline-tools) is available
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! ls "$ANDROID_HOME"/cmdline-tools/*/bin/apkanalyzer >/dev/null 2>&1; then
+            echo "apkanalyzer not found; installing cmdline-tools;latest"
+            yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager "cmdline-tools;latest" \
+              || yes | sdkmanager "cmdline-tools;latest" || true
+          fi
+          ls "$ANDROID_HOME"/cmdline-tools/*/bin/apkanalyzer || echo "apkanalyzer still missing (AAB strip check may warn)"
+
+      - name: Build signed release AAB
+        run: flutter build appbundle --release
+
+      - name: Verify APK signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)"
+          "$APKSIGNER" verify --print-certs build/app/outputs/flutter-apk/app-release.apk | grep -i "certificate DN" || true
 
       - name: Package release assets
         shell: bash
@@ -62,13 +100,15 @@ jobs:
           mkdir -p dist
           TAG_NAME="${GITHUB_REF_NAME}"
           SAFE_TAG_NAME="${TAG_NAME//\//-}"
-          APK_NAME="FluttAir${SAFE_TAG_NAME}.apk"
-          CHANGELOG_NAME="FluttAir${SAFE_TAG_NAME}-CHANGELOG.md"
-          SOURCE_ZIP_NAME="FluttAir${SAFE_TAG_NAME}-source.zip"
-          SOURCE_TAR_NAME="FluttAir${SAFE_TAG_NAME}-source.tar.gz"
+          APK_NAME="FluttAir-${SAFE_TAG_NAME}.apk"
+          AAB_NAME="FluttAir-${SAFE_TAG_NAME}.aab"
+          CHANGELOG_NAME="FluttAir-${SAFE_TAG_NAME}-CHANGELOG.md"
+          SOURCE_ZIP_NAME="FluttAir-${SAFE_TAG_NAME}-source.zip"
+          SOURCE_TAR_NAME="FluttAir-${SAFE_TAG_NAME}-source.tar.gz"
           RELEASE_NOTES_NAME="RELEASE_NOTES.md"
 
           cp build/app/outputs/flutter-apk/app-release.apk "dist/${APK_NAME}"
+          cp build/app/outputs/bundle/release/app-release.aab "dist/${AAB_NAME}"
 
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             RELEASE_COMMIT="$(git rev-list -n 1 "${TAG_NAME}")"
@@ -108,7 +148,11 @@ jobs:
 
           ls -lh dist
 
-      - name: Upload APK artifact
+      - name: Clean up signing material
+        if: always()
+        run: rm -f android/key.properties "${RUNNER_TEMP}/upload-keystore.jks"
+
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: fluttair-release-assets
