@@ -39,7 +39,7 @@ class FluttairApp extends StatelessWidget {
       animation: appSettings,
       builder: (context, _) {
         return MaterialApp(
-          title: 'Fluttair',
+          title: 'FluttAir',
           theme: ThemeData(
             colorScheme: ColorScheme.fromSeed(seedColor: Colors.blueAccent),
             useMaterial3: true,
@@ -501,7 +501,7 @@ class _HomePageState extends State<HomePage> {
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return Scaffold(
-            appBar: AppBar(title: const Text('Fluttair')),
+            appBar: AppBar(title: const Text('FluttAir')),
             body: Padding(
               padding: const EdgeInsets.all(16),
               child: Text('Unable to load aviation data:\n${snapshot.error}'),
@@ -541,7 +541,7 @@ class _HomePageState extends State<HomePage> {
             _selectedMapPath ?? data.mapPathFor(_selectedCountryCode);
         return Scaffold(
           appBar: AppBar(
-            title: Text('Fluttair • AIRAC ${data.airac}'),
+            title: Text('FluttAir • AIRAC ${data.airac}'),
             actions: [
               IconButton(
                 tooltip: 'Settings',
@@ -571,7 +571,7 @@ class _HomePageState extends State<HomePage> {
               child: ListView(
                 children: [
                   const ListTile(
-                    title: Text('Fluttair'),
+                    title: Text('FluttAir'),
                     subtitle: Text('OpenFlightMaps bundled regions'),
                   ),
                   ListTile(

@@ -34,10 +34,10 @@ class AboutStats {
 void showFluttairAbout(BuildContext context, AboutStats stats) {
   showAboutDialog(
     context: context,
-    applicationName: 'Fluttair',
+    applicationName: 'FluttAir',
     applicationVersion: '0.1.0',
     children: [
-      const Text('Fluttair is a free VFR navigation app.'),
+      const Text('FluttAir is a free VFR navigation app.'),
       const SizedBox(height: 12),
       Text('AIRAC: ${stats.airac}'),
       Text('Countries: ${stats.countries}'),
@@ -397,7 +397,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
               _sectionTitle('About'),
               ListTile(
-                title: const Text('Fluttair'),
+                title: const Text('FluttAir'),
                 onTap: () => showFluttairAbout(context, widget.aboutStats),
               ),
               const SizedBox(height: 24),

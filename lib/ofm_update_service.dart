@@ -651,7 +651,7 @@ class OfmUpdateService {
   }
 
   static const _httpHeaders = {
-    'User-Agent': 'Mozilla/5.0 (Android; Fluttair) AppleWebKit/537.36',
+    'User-Agent': 'Mozilla/5.0 (Android; FluttAir) AppleWebKit/537.36',
     'Accept': 'application/xml,text/xml,application/octet-stream,*/*',
   };
   static const _chunkSizeBytes = 8 * 1024 * 1024;
