@@ -550,6 +550,20 @@ class _HomePageState extends State<HomePage> {
                     title: Text('Fluttair'),
                     subtitle: Text('OpenFlightMaps bundled regions'),
                   ),
+                  ListTile(
+                    leading: const Icon(Icons.storage),
+                    title: const Text('Database'),
+                    subtitle: Text(
+                      _selectedCountryCode == 'ALL'
+                          ? 'Browse airports, airspaces & navaids'
+                          : 'Browse $_selectedCountryCode airports, airspaces & navaids',
+                    ),
+                    onTap: () {
+                      Navigator.pop(context);
+                      _openDatabase(data);
+                    },
+                  ),
+                  const Divider(),
                   SwitchListTile(
                     title: const Text('Automatic map updates'),
                     subtitle: Text(
@@ -1057,6 +1071,24 @@ class _HomePageState extends State<HomePage> {
     );
     // Settings may have changed units, refresh rate, or the airspace filter.
     if (mounted) setState(() {});
+  }
+
+  Future<void> _openDatabase(AppData data, {String? countryCode}) async {
+    final code = countryCode ?? _selectedCountryCode;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (context) => DatabaseScreen(
+          data: data,
+          initialCountryCode: code,
+          weatherService: _weatherService,
+          notamService: _notamService,
+          onShowOnMap: (position) {
+            Navigator.of(context).popUntil((route) => route.isFirst);
+            _moveMap(position, 10);
+          },
+        ),
+      ),
+    );
   }
 
   void _showAirportDetail(Airport airport, AppData data) {
@@ -1890,6 +1922,391 @@ class _AirportDetailSheetState extends State<_AirportDetailSheet> {
         message,
         style: TextStyle(color: Theme.of(context).colorScheme.error),
       ),
+    );
+  }
+}
+
+/// Per-country database browser matching demo/db1.png: a screen titled with the
+/// country name, three tabs (Airports / Airspaces / Navaids), each with a search
+/// box and a tappable list. Airports open the weather/NOTAM detail sheet;
+/// airspaces and navaids open a small info sheet with "Show on map".
+class DatabaseScreen extends StatefulWidget {
+  final AppData data;
+  final String initialCountryCode;
+  final WeatherService weatherService;
+  final NotamService notamService;
+  final void Function(LatLng position) onShowOnMap;
+
+  const DatabaseScreen({
+    super.key,
+    required this.data,
+    required this.initialCountryCode,
+    required this.weatherService,
+    required this.notamService,
+    required this.onShowOnMap,
+  });
+
+  @override
+  State<DatabaseScreen> createState() => _DatabaseScreenState();
+}
+
+class _DatabaseScreenState extends State<DatabaseScreen> {
+  late String _countryCode;
+  final _searchControllers = List.generate(3, (_) => TextEditingController());
+  final _queries = List.filled(3, '');
+
+  @override
+  void initState() {
+    super.initState();
+    _countryCode = widget.initialCountryCode;
+    for (var i = 0; i < _searchControllers.length; i++) {
+      final index = i;
+      _searchControllers[i].addListener(() {
+        setState(
+          () => _queries[index] = _searchControllers[index].text.trim(),
+        );
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final controller in _searchControllers) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  String get _title {
+    if (_countryCode == 'ALL') return 'All countries';
+    final country = widget.data.countries.firstWhere(
+      (c) => c.code == _countryCode,
+      orElse: () => Country(id: -1, code: _countryCode, name: _countryCode),
+    );
+    return country.name.isEmpty ? _countryCode : country.name;
+  }
+
+  Future<void> _pickCountry() async {
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) {
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.7,
+          maxChildSize: 0.95,
+          builder: (context, controller) => ListView(
+            controller: controller,
+            children: [
+              ListTile(
+                title: const Text('All countries'),
+                trailing: _countryCode == 'ALL' ? const Icon(Icons.check) : null,
+                onTap: () => Navigator.pop(context, 'ALL'),
+              ),
+              for (final country in widget.data.countries)
+                ListTile(
+                  title: Text('${country.code} - ${country.name}'),
+                  trailing: country.code == _countryCode
+                      ? const Icon(Icons.check)
+                      : null,
+                  onTap: () => Navigator.pop(context, country.code),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+    if (selected != null && selected != _countryCode) {
+      setState(() => _countryCode = selected);
+    }
+  }
+
+  void _showAirportDetail(Airport airport) {
+    final country = widget.data.countries.firstWhere(
+      (c) => c.code == airport.countryCode,
+      orElse: () => Country(id: -1, code: airport.countryCode, name: ''),
+    );
+    final slug = flybriefSlugFor(
+      icaoRegion: airport.countryCode,
+      countryName: country.name,
+    );
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => _AirportDetailSheet(
+        airport: airport,
+        countrySlug: slug,
+        weatherService: widget.weatherService,
+        notamService: widget.notamService,
+        onCenter: () {
+          Navigator.pop(context);
+          widget.onShowOnMap(airport.position);
+        },
+      ),
+    );
+  }
+
+  void _showSimpleDetail({
+    required String title,
+    required String subtitle,
+    required List<Widget> rows,
+    LatLng? position,
+  }) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: Theme.of(context).textTheme.titleLarge),
+            if (subtitle.isNotEmpty)
+              Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
+            const Divider(),
+            ...rows,
+            if (position != null) ...[
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.icon(
+                  icon: const Icon(Icons.map),
+                  label: const Text('Show on map'),
+                  onPressed: () {
+                    Navigator.pop(context);
+                    widget.onShowOnMap(position);
+                  },
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _detailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 90,
+            child: Text(label, style: Theme.of(context).textTheme.labelLarge),
+          ),
+          Expanded(child: Text(value)),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return DefaultTabController(
+      length: 3,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(_title),
+          actions: [
+            IconButton(
+              tooltip: 'Change country',
+              icon: const Icon(Icons.public),
+              onPressed: _pickCountry,
+            ),
+          ],
+          bottom: const TabBar(
+            tabs: [
+              Tab(text: 'Airports'),
+              Tab(text: 'Airspaces'),
+              Tab(text: 'Navaids'),
+            ],
+          ),
+        ),
+        body: TabBarView(
+          children: [
+            _airportsTab(),
+            _airspacesTab(),
+            _navaidsTab(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _searchField(int index, String hint) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+      child: TextField(
+        controller: _searchControllers[index],
+        decoration: InputDecoration(
+          hintText: hint,
+          prefixIcon: const Icon(Icons.search),
+          suffixIcon: _queries[index].isEmpty
+              ? null
+              : IconButton(
+                  icon: const Icon(Icons.clear),
+                  onPressed: _searchControllers[index].clear,
+                ),
+          border: const OutlineInputBorder(),
+          isDense: true,
+        ),
+      ),
+    );
+  }
+
+  Widget _emptyHint(String message) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Text(message, textAlign: TextAlign.center),
+      ),
+    );
+  }
+
+  Widget _airportsTab() {
+    final query = _queries[0].toLowerCase();
+    final airports = widget.data.airportsFor(_countryCode).where((a) {
+      if (query.isEmpty) return true;
+      return a.icao.toLowerCase().contains(query) ||
+          a.name.toLowerCase().contains(query) ||
+          a.type.toLowerCase().contains(query);
+    }).toList()..sort((a, b) => a.icao.compareTo(b.icao));
+    return Column(
+      children: [
+        _searchField(0, 'Search airports'),
+        Expanded(
+          child: airports.isEmpty
+              ? _emptyHint('No airports found')
+              : ListView.builder(
+                  itemCount: airports.length,
+                  itemBuilder: (context, i) {
+                    final airport = airports[i];
+                    return ListTile(
+                      title: Text(
+                        airport.icao,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.primary,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      subtitle: Text(airport.name),
+                      onTap: () => _showAirportDetail(airport),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _airspacesTab() {
+    final query = _queries[1].toLowerCase();
+    final airspaces = widget.data.airspacesFor(_countryCode).where((a) {
+      if (query.isEmpty) return true;
+      return a.name.toLowerCase().contains(query) ||
+          a.category.toLowerCase().contains(query);
+    }).toList()..sort((a, b) => a.name.compareTo(b.name));
+    return Column(
+      children: [
+        _searchField(1, 'Search airspaces'),
+        Expanded(
+          child: airspaces.isEmpty
+              ? _emptyHint('No airspaces found')
+              : ListView.builder(
+                  itemCount: airspaces.length,
+                  itemBuilder: (context, i) {
+                    final airspace = airspaces[i];
+                    final floor = airspace.floorFeet == null
+                        ? null
+                        : '${airspace.floorFeet!.round()} ft';
+                    return ListTile(
+                      leading: Icon(Icons.layers, color: airspace.color),
+                      title: Text(airspace.name),
+                      subtitle: Text(
+                        floor == null
+                            ? airspace.category
+                            : '${airspace.category} · floor $floor',
+                      ),
+                      onTap: () {
+                        final center = airspace.points.isEmpty
+                            ? null
+                            : airspace.points.first;
+                        _showSimpleDetail(
+                          title: airspace.name,
+                          subtitle: airspace.category,
+                          rows: [
+                            if (airspace.floorFeet != null)
+                              _detailRow(
+                                'Floor',
+                                '${airspace.floorFeet!.round()} ft',
+                              ),
+                            _detailRow(
+                              'Points',
+                              airspace.points.length.toString(),
+                            ),
+                          ],
+                          position: center,
+                        );
+                      },
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _navaidsTab() {
+    final query = _queries[2].toLowerCase();
+    final navaids = widget.data.navaidsFor(_countryCode).where((n) {
+      if (query.isEmpty) return true;
+      return n.callsign.toLowerCase().contains(query) ||
+          n.name.toLowerCase().contains(query);
+    }).toList()..sort((a, b) => a.callsign.compareTo(b.callsign));
+    return Column(
+      children: [
+        _searchField(2, 'Search navaids'),
+        Expanded(
+          child: navaids.isEmpty
+              ? _emptyHint('No navaids found')
+              : ListView.builder(
+                  itemCount: navaids.length,
+                  itemBuilder: (context, i) {
+                    final navaid = navaids[i];
+                    return ListTile(
+                      leading: const Icon(
+                        Icons.assistant_photo,
+                        color: Colors.deepPurple,
+                      ),
+                      title: Text(
+                        navaid.callsign,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.primary,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      subtitle: Text(navaid.name),
+                      onTap: () => _showSimpleDetail(
+                        title: navaid.callsign,
+                        subtitle: navaid.name,
+                        rows: [
+                          _detailRow(
+                            'Position',
+                            '${navaid.position.latitude.toStringAsFixed(4)}, '
+                            '${navaid.position.longitude.toStringAsFixed(4)}',
+                          ),
+                        ],
+                        position: navaid.position,
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 }
