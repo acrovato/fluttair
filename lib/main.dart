@@ -50,6 +50,7 @@ class _HomePageState extends State<HomePage> {
 
   late Future<AppData> _data;
   final _mapController = MapController();
+  final _airfieldFilterController = TextEditingController();
   final Location _location = Location();
   StreamSubscription<LocationData>? _locationSubscription;
   Timer? _mapViewSaveDebounce;
@@ -68,11 +69,13 @@ class _HomePageState extends State<HomePage> {
   bool _showAirports = true;
   bool _automaticUpdates = false;
   bool _updating = false;
+  String _airfieldFilter = '';
   String? _updateStatus;
 
   @override
   void initState() {
     super.initState();
+    _airfieldFilterController.addListener(_onAirfieldFilterChanged);
     _data = _loadInitialState();
   }
 
@@ -80,8 +83,13 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     _saveMapViewNow();
     _mapViewSaveDebounce?.cancel();
+    _airfieldFilterController.dispose();
     _locationSubscription?.cancel();
     super.dispose();
+  }
+
+  void _onAirfieldFilterChanged() {
+    setState(() => _airfieldFilter = _airfieldFilterController.text.trim());
   }
 
   Future<AppData> _loadInitialState() async {
@@ -370,6 +378,17 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  List<Airport> _filterAirports(List<Airport> airports) {
+    final query = _airfieldFilter.toLowerCase();
+    if (query.isEmpty) return airports;
+    return airports.where((airport) {
+      return airport.icao.toLowerCase().contains(query) ||
+          airport.name.toLowerCase().contains(query) ||
+          airport.type.toLowerCase().contains(query) ||
+          airport.countryCode.toLowerCase().contains(query);
+    }).toList();
+  }
+
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<AppData>(
@@ -393,13 +412,14 @@ class _HomePageState extends State<HomePage> {
         final visibleAirports = data.airportsFor(_selectedCountryCode);
         final visibleNavaids = data.navaidsFor(_selectedCountryCode);
         final visibleAirspaces = data.airspacesFor(_selectedCountryCode);
-        final civilAirports = visibleAirports
+        final filteredAirports = _filterAirports(visibleAirports);
+        final civilAirports = filteredAirports
             .where((airport) => airport.type == 'AF_CIVIL')
             .toList();
-        final heliports = visibleAirports
+        final heliports = filteredAirports
             .where((airport) => airport.type == 'HELI_CIVIL')
             .toList();
-        final otherAirports = visibleAirports
+        final otherAirports = filteredAirports
             .where(
               (airport) =>
                   airport.type != 'AF_CIVIL' && airport.type != 'HELI_CIVIL',
@@ -548,6 +568,25 @@ class _HomePageState extends State<HomePage> {
                       child: _TelemetryPanel(location: _currentGpsData!),
                     ),
                   const Divider(),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                    child: TextField(
+                      controller: _airfieldFilterController,
+                      decoration: InputDecoration(
+                        labelText: 'Filter airfields',
+                        hintText: 'ICAO, name, type, or country',
+                        prefixIcon: const Icon(Icons.search),
+                        suffixIcon: _airfieldFilter.isEmpty
+                            ? null
+                            : IconButton(
+                                tooltip: 'Clear airfield filter',
+                                icon: const Icon(Icons.clear),
+                                onPressed: _airfieldFilterController.clear,
+                              ),
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
                   ExpansionTile(
                     leading: const Icon(Icons.local_airport),
                     title: const Text('Civil airfields'),
