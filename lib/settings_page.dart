@@ -35,7 +35,7 @@ void showFluttairAbout(BuildContext context, AboutStats stats) {
   showAboutDialog(
     context: context,
     applicationName: 'FluttAir',
-    applicationVersion: '0.1.0',
+    applicationVersion: '0.1.2',
     children: [
       const Text('FluttAir is a free VFR navigation app.'),
       const SizedBox(height: 12),
