@@ -46,13 +46,16 @@ class _HomePageState extends State<HomePage> {
   static const double _defaultZoom = 8;
   static const double _minZoom = 6;
   static const double _maxZoom = 11;
+  static const LatLng _defaultCenter = LatLng(50.85, 4.35);
 
-  late Future<AppData> _data = AppData.load();
+  late Future<AppData> _data;
   final _mapController = MapController();
   final Location _location = Location();
   StreamSubscription<LocationData>? _locationSubscription;
+  Timer? _mapViewSaveDebounce;
   String _selectedCountryCode = 'ALL';
   String? _selectedMapPath;
+  LatLng _currentMapCenter = _defaultCenter;
   LatLng? _currentGpsPosition;
   LocationData? _currentGpsData;
   double? _currentGpsHeading;
@@ -70,13 +73,20 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _loadPreferences();
+    _data = _loadInitialState();
   }
 
   @override
   void dispose() {
+    _saveMapViewNow();
+    _mapViewSaveDebounce?.cancel();
     _locationSubscription?.cancel();
     super.dispose();
+  }
+
+  Future<AppData> _loadInitialState() async {
+    await _loadPreferences();
+    return AppData.load();
   }
 
   Future<bool> _ensureLocationReady() async {
@@ -153,7 +163,7 @@ class _HomePageState extends State<HomePage> {
       _currentGpsHeading = location.heading;
       _gpsTracking = true;
     });
-    if (focus) _mapController.move(position, _currentZoom);
+    if (focus) _moveMap(position, _currentZoom);
   }
 
   void _zoomBy(double delta) {
@@ -161,10 +171,31 @@ class _HomePageState extends State<HomePage> {
         .clamp(_minZoom, _maxZoom)
         .toDouble();
     setState(() => _currentZoom = nextZoom);
-    _mapController.move(
-      _currentGpsPosition ?? _mapController.camera.center,
-      nextZoom,
+    _moveMap(_currentGpsPosition ?? _currentMapCenter, nextZoom);
+  }
+
+  void _moveMap(LatLng center, double zoom) {
+    _currentMapCenter = center;
+    _currentZoom = zoom.clamp(_minZoom, _maxZoom).toDouble();
+    _mapController.move(center, _currentZoom);
+    unawaited(_saveMapViewNow());
+  }
+
+  void _onMapPositionChanged(MapCamera camera) {
+    _currentMapCenter = camera.center;
+    _currentZoom = camera.zoom;
+    _mapViewSaveDebounce?.cancel();
+    _mapViewSaveDebounce = Timer(
+      const Duration(milliseconds: 500),
+      _saveMapViewNow,
     );
+  }
+
+  Future<void> _saveMapViewNow() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble('map_center_latitude', _currentMapCenter.latitude);
+    await prefs.setDouble('map_center_longitude', _currentMapCenter.longitude);
+    await prefs.setDouble('map_zoom', _currentZoom);
   }
 
   Future<void> _loadPreferences() async {
@@ -172,8 +203,16 @@ class _HomePageState extends State<HomePage> {
     final automaticUpdates = prefs.getBool('automatic_ofm_updates') ?? false;
     final keepScreenOn = prefs.getBool('keep_screen_on') ?? false;
     final selectedCountry = prefs.getString('selected_country_code') ?? 'ALL';
+    final savedLatitude = prefs.getDouble('map_center_latitude');
+    final savedLongitude = prefs.getDouble('map_center_longitude');
+    final savedZoom = prefs.getDouble('map_zoom');
     await WakelockPlus.toggle(enable: keepScreenOn);
-    if (!mounted) return;
+    if (savedLatitude != null && savedLongitude != null) {
+      _currentMapCenter = LatLng(savedLatitude, savedLongitude);
+    }
+    if (savedZoom != null) {
+      _currentZoom = savedZoom.clamp(_minZoom, _maxZoom).toDouble();
+    }
     setState(() {
       _automaticUpdates = automaticUpdates;
       _keepScreenOn = keepScreenOn;
@@ -405,7 +444,7 @@ class _HomePageState extends State<HomePage> {
                           _selectedMapPath = data.mapPathFor(value);
                         });
                         final center = data.centerFor(value);
-                        if (center != null) _mapController.move(center, 7);
+                        if (center != null) _moveMap(center, 7);
                       },
                     ),
                   ),
@@ -499,11 +538,12 @@ class _HomePageState extends State<HomePage> {
               FlutterMap(
                 mapController: _mapController,
                 options: MapOptions(
-                  initialCenter: const LatLng(50.85, 4.35),
-                  initialZoom: _defaultZoom,
+                  initialCenter: _currentMapCenter,
+                  initialZoom: _currentZoom,
                   minZoom: _minZoom,
                   maxZoom: _maxZoom,
-                  onPositionChanged: (camera, _) => _currentZoom = camera.zoom,
+                  onPositionChanged: (camera, _) =>
+                      _onMapPositionChanged(camera),
                 ),
                 children: [
                   if (selectedMapPath != null)
@@ -584,9 +624,8 @@ class _HomePageState extends State<HomePage> {
                           ? 'Center on Belgium'
                           : 'Center on GPS position',
                       onPressed: () {
-                        final target =
-                            _currentGpsPosition ?? const LatLng(50.85, 4.35);
-                        _mapController.move(target, _currentZoom);
+                        final target = _currentGpsPosition ?? _currentMapCenter;
+                        _moveMap(target, _currentZoom);
                       },
                       child: const Icon(Icons.center_focus_strong),
                     ),
@@ -657,7 +696,7 @@ class _HomePageState extends State<HomePage> {
       subtitle: Text(airport.type),
       onTap: () {
         Navigator.pop(context);
-        _mapController.move(airport.position, 10);
+        _moveMap(airport.position, 10);
       },
     );
   }
