@@ -950,16 +950,33 @@ class _HomePageState extends State<HomePage> {
                               size: 16,
                             ),
                             const SizedBox(width: 8),
-                            Text(
-                              'REC  '
-                              '${_flightRecorder.active!.distanceNm.toStringAsFixed(1)} nm  ·  '
-                              '${_formatRecordingDuration(_flightRecorder.active!.liveDuration)}  ·  '
-                              '${_flightRecorder.activePointCount} pts',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                                fontFeatures: [FontFeature.tabularFigures()],
-                              ),
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'REC  '
+                                  '${_flightRecorder.active!.distanceNm.toStringAsFixed(1)} nm  ·  '
+                                  '${_formatRecordingDuration(_flightRecorder.active!.liveDuration)}  ·  '
+                                  '${_flightRecorder.activePointCount} pts',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontFeatures: [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                                Text(
+                                  _recordingLiveStats(),
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontFeatures: [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),
@@ -982,6 +999,36 @@ class _HomePageState extends State<HomePage> {
     String two(int v) => v.toString().padLeft(2, '0');
     if (h > 0) return '$h:${two(m)}:${two(s)}';
     return '$m:${two(s)}';
+  }
+
+  /// Live ground-speed and altitude line for the REC banner, in the user's
+  /// configured units.
+  String _recordingLiveStats() {
+    final data = _currentGpsData;
+    final useKnots = appSettings.useKnots;
+    final useFeet = appSettings.useFeet;
+
+    String gs;
+    final speed = data?.speed;
+    if (speed == null) {
+      gs = '--';
+    } else if (useKnots) {
+      gs = '${(speed * 1.94384).round()} kt';
+    } else {
+      gs = '${(speed * 3.6).round()} km/h';
+    }
+
+    String alt;
+    final altitude = data?.altitude;
+    if (altitude == null) {
+      alt = '--';
+    } else if (useFeet) {
+      alt = '${(altitude * 3.28084).round()} ft';
+    } else {
+      alt = '${altitude.round()} m';
+    }
+
+    return 'GS $gs  ·  ALT $alt';
   }
 
   Marker _airportMarker(Airport airport, AppData data) {
