@@ -4,7 +4,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart'
+    show rootBundle, SystemChrome, SystemUiMode, SystemUiOverlayStyle;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_mbtiles/flutter_map_mbtiles.dart';
 import 'package:location/location.dart';
@@ -26,6 +27,17 @@ final AppSettings appSettings = AppSettings();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Opt into edge-to-edge (default on Android 15 / SDK 35) and make the
+  // system bars transparent so Flutter draws behind them; SafeArea insets
+  // keep content clear of the status/navigation bars.
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarContrastEnforced: false,
+    ),
+  );
   await appSettings.load();
   runApp(const FluttairApp());
 }
@@ -338,7 +350,10 @@ class _HomePageState extends State<HomePage> {
 
   /// Loads obstacles for [countryCode] from flybrief.app (cache first, then
   /// network) so they can be drawn as markers.
-  Future<void> _loadObstaclesFor(String countryCode, {String? countryName}) async {
+  Future<void> _loadObstaclesFor(
+    String countryCode, {
+    String? countryName,
+  }) async {
     final slug = flybriefSlugFor(
       icaoRegion: countryCode,
       countryName: countryName,
@@ -514,6 +529,9 @@ class _HomePageState extends State<HomePage> {
           );
         }
         final data = snapshot.data!;
+        // Edge-to-edge (Android 15 / SDK 35): keep bottom-anchored map overlays
+        // clear of the system navigation/gesture bar.
+        final bottomInset = MediaQuery.of(context).padding.bottom;
         final visibleAirports = data.airportsFor(_selectedCountryCode);
         final visibleNavaids = data.navaidsFor(_selectedCountryCode);
         final visibleAirspaces = data
@@ -841,7 +859,7 @@ class _HomePageState extends State<HomePage> {
               ),
               Positioned(
                 right: 12,
-                bottom: 12,
+                bottom: 12 + bottomInset,
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -925,7 +943,7 @@ class _HomePageState extends State<HomePage> {
                 Positioned(
                   left: 12,
                   right: 88,
-                  bottom: 12,
+                  bottom: 12 + bottomInset,
                   child: _TelemetryPanel(location: _currentGpsData!),
                 ),
               if (_flightRecorder.isRecording)
@@ -1053,7 +1071,9 @@ class _HomePageState extends State<HomePage> {
   List<Widget> _airportSubmenuItems(List<Airport> airports, AppData data) {
     const limit = 100;
     return [
-      ...airports.take(limit).map((airport) => _airportDrawerTile(airport, data)),
+      ...airports
+          .take(limit)
+          .map((airport) => _airportDrawerTile(airport, data)),
       if (airports.length > limit)
         ListTile(
           dense: true,
@@ -1169,10 +1189,7 @@ class _HomePageState extends State<HomePage> {
         children: [
           SizedBox(
             width: 90,
-            child: Text(
-              label,
-              style: Theme.of(context).textTheme.labelLarge,
-            ),
+            child: Text(label, style: Theme.of(context).textTheme.labelLarge),
           ),
           Expanded(child: Text(value)),
         ],
@@ -1294,9 +1311,8 @@ class _HomePageState extends State<HomePage> {
       });
       if (!mounted) return;
       setState(() => _activeTrack = const []);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Recording flight...')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Recording flight...')));
     }
   }
 
@@ -1902,15 +1918,18 @@ class _AirportDetailSheetState extends State<_AirportDetailSheet> {
     );
   }
 
-  Widget _sectionHeader(String title, {VoidCallback? onRefresh, bool busy = false}) {
+  Widget _sectionHeader(
+    String title, {
+    VoidCallback? onRefresh,
+    bool busy = false,
+  }) {
     return Row(
       children: [
         Expanded(
           child: Text(
             title,
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.bold,
-            ),
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.bold),
           ),
         ),
         if (busy)
@@ -1985,9 +2004,7 @@ class _AirportDetailSheetState extends State<_AirportDetailSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _sectionHeader('NOTAMs & obstacles'),
-          const Text(
-            'No flybrief.app coverage for this country.',
-          ),
+          const Text('No flybrief.app coverage for this country.'),
         ],
       );
     }
@@ -2054,7 +2071,11 @@ class _AirportDetailSheetState extends State<_AirportDetailSheet> {
                 if (notam.highPriority)
                   const Padding(
                     padding: EdgeInsets.only(right: 6),
-                    child: Icon(Icons.priority_high, size: 16, color: Colors.red),
+                    child: Icon(
+                      Icons.priority_high,
+                      size: 16,
+                      color: Colors.red,
+                    ),
                   ),
                 Expanded(
                   child: Text(
@@ -2063,10 +2084,7 @@ class _AirportDetailSheetState extends State<_AirportDetailSheet> {
                   ),
                 ),
                 if (limits.isNotEmpty)
-                  Text(
-                    limits,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
+                  Text(limits, style: Theme.of(context).textTheme.bodySmall),
               ],
             ),
             const SizedBox(height: 4),
@@ -2104,7 +2122,10 @@ class _AirportDetailSheetState extends State<_AirportDetailSheet> {
       ),
       child: Text(
         cat.isEmpty ? 'N/A' : cat,
-        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        style: const TextStyle(
+          color: Colors.white,
+          fontWeight: FontWeight.bold,
+        ),
       ),
     );
   }
@@ -2171,9 +2192,7 @@ class _DatabaseScreenState extends State<DatabaseScreen> {
     for (var i = 0; i < _searchControllers.length; i++) {
       final index = i;
       _searchControllers[i].addListener(() {
-        setState(
-          () => _queries[index] = _searchControllers[index].text.trim(),
-        );
+        setState(() => _queries[index] = _searchControllers[index].text.trim());
       });
     }
   }
@@ -2210,7 +2229,9 @@ class _DatabaseScreenState extends State<DatabaseScreen> {
             children: [
               ListTile(
                 title: const Text('All countries'),
-                trailing: _countryCode == 'ALL' ? const Icon(Icons.check) : null,
+                trailing: _countryCode == 'ALL'
+                    ? const Icon(Icons.check)
+                    : null,
                 onTap: () => Navigator.pop(context, 'ALL'),
               ),
               for (final country in widget.data.countries)
@@ -2336,11 +2357,7 @@ class _DatabaseScreenState extends State<DatabaseScreen> {
           ),
         ),
         body: TabBarView(
-          children: [
-            _airportsTab(),
-            _airspacesTab(),
-            _navaidsTab(),
-          ],
+          children: [_airportsTab(), _airspacesTab(), _navaidsTab()],
         ),
       ),
     );
@@ -2506,7 +2523,7 @@ class _DatabaseScreenState extends State<DatabaseScreen> {
                           _detailRow(
                             'Position',
                             '${navaid.position.latitude.toStringAsFixed(4)}, '
-                            '${navaid.position.longitude.toStringAsFixed(4)}',
+                                '${navaid.position.longitude.toStringAsFixed(4)}',
                           ),
                         ],
                         position: navaid.position,
