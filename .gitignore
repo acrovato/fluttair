@@ -1,6 +1,7 @@
 # Miscellaneous
 *.class
 *.lock
+!pubspec.lock
 *.log
 *.pyc
 *.swp
@@ -28,10 +29,6 @@
 .pub-cache/
 .pub/
 build/
-
-# do not commit db for now
-/assets/database
-/assets/maps
 
 # to disable later
 /ios
@@ -78,3 +75,5 @@ build/
 !**/ios/**/default.pbxuser
 !**/ios/**/default.perspectivev3
 !/packages/flutter_tools/test/data/dart_dependencies_test/**/.packages
+# Release artifacts
+dist/

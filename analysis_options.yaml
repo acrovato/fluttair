@@ -1,0 +1,25 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+    - third_party/**
+    - ios/**
+    - web/**
+    - windows/**
+    - macos/**
+    - linux/**
+    - tool/**
+    # Legacy pre-null-safety app screens kept for reference while the Dart 3
+    # entrypoint is rebuilt in lib/main.dart.
+    - lib/database/**
+    - lib/model/**
+    - lib/router.dart
+    - lib/utils/**
+    - lib/views/**
+    - lib/custom_icons.dart
+
+linter:
+  rules:
+    avoid_print: false

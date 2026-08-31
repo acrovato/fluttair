@@ -1,0 +1,42 @@
+name: location
+description: Cross-platform plugin for easy access to device's location in real-time.
+version: 10.0.2
+homepage: https://docs.page/Lyokone/flutterlocation
+repository: https://github.com/Lyokone/flutterlocation
+issue_tracker: https://github.com/Lyokone/flutterlocation/issues
+
+environment:
+  sdk: ">=3.6.0 <4.0.0"
+  flutter: ">=3.27.0"
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.lyokone.location
+        pluginClass: LocationPlugin
+      ios:
+        pluginClass: LocationPlugin
+        sharedDarwinSource: true
+      macos:
+        pluginClass: LocationPlugin
+        sharedDarwinSource: true
+      linux:
+        pluginClass: LocationPlugin
+      windows:
+        pluginClass: LocationPlugin
+      web:
+        default_package: location_web
+
+dependencies:
+  flutter:
+    sdk: flutter
+  location_platform_interface: ^7.0.0
+  location_web: ^7.0.0
+dev_dependencies:
+  async: ^2.11.0
+  build_runner: ^2.15.0
+  flutter_test:
+    sdk: flutter
+  leancode_lint: ^24.0.0
+  mockito: ^5.7.0
